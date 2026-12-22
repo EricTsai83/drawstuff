@@ -206,11 +206,12 @@ test("every page is reachable from the navigation with its sections", async ({
     page.getByRole("heading", { level: 1, name: "Operations" }),
   ).toBeVisible();
 
-  const sections: [string, string[]][] = [
+  const sections: [string, (string | RegExp)[]][] = [
     ["Overview", ["System overview", "Needs attention"]],
     ["Users", ["Users and permissions"]],
     ["Rooms", ["Room lookup"]],
-    ["Data", ["Data release", "Failed file cleanup"]],
+    // The heading includes the count once the seeded failure has loaded.
+    ["Data", ["Data release", /^Failed file cleanup\s*1$/]],
     ["Maintenance", ["Maintenance"]],
     ["Controls", ["Controls"]],
     ["Audit log", ["Recent audit log"]],
