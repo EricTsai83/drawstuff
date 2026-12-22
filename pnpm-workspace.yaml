@@ -44,6 +44,7 @@ allowBuilds:
 overrides:
   # UploadThing 7.7.4 pins a vulnerable effect release.
   effect: 3.22.1
+  # Remove once UploadThing replaces its 0.90.3 pin with @effect/platform >=0.97.1.
   "uploadthing>@effect/platform": 0.97.1
   # Security-only transitive overrides; keep each dependency on its current
   # compatible major while applying the advisory fix.
