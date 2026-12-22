@@ -47,7 +47,18 @@ test("editing and closing an older tab leaves another scene's cache intact", asy
   }, STORAGE_KEYS);
   await page.bringToFront();
   await draw(page, 90);
-  await expect(page.getByText(/Another tab updated/)).toBeVisible();
+  const warning = page.getByText(/Another tab updated/);
+  await expect(warning).toBeVisible();
+  if (page.viewportSize()!.width >= 1080) {
+    const title = page.getByTestId("scene-name-trigger");
+    await expect(title).toBeVisible();
+    const banner = await warning.boundingBox();
+    const name = await title.boundingBox();
+    expect(
+      name!.y,
+      "Scene title must sit below the local save warning",
+    ).toBeGreaterThanOrEqual(banner!.y + banner!.height);
+  }
   const prevented = await page.evaluate(
     () =>
       !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
