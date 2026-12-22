@@ -2,7 +2,7 @@
 
 import { CollaborationRoomList } from "@/components/collaboration-room-list";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { useMemo, useEffect, useState, useRef, useId } from "react";
+import { Activity, useMemo, useEffect, useState, useRef, useId } from "react";
 import { useQueryState } from "nuqs";
 import { z } from "zod";
 import {
@@ -69,22 +69,27 @@ type ArchiveFilter = "active" | "archived";
 
 export function SceneSearchList({
   showHeading = true,
+  initialWorkspaces,
 }: {
   showHeading?: boolean;
+  initialWorkspaces?: RouterOutputs["workspace"]["listWithMeta"];
 }) {
   // modal 內的設定頁導航要留在同一個 history entry；整頁模式維持 push。
   const isInRouteOverlay = useIsInRouteOverlay();
-  const {
-    workspaces,
-    lastActiveWorkspaceId,
-    isLoading: isLoadingWorkspaces,
-  } = useWorkspaceOptions();
   const { t } = useAppI18n();
   const [workspaceId, setWorkspaceId] = useQueryState("workspaceId");
-  const [searchQuery, setSearchQuery] = useQueryState("search", {
+  const [searchInput, setSearchInput] = useQueryState("search", {
     defaultValue: "",
     clearOnDefault: true,
   });
+  // Keep the URL current, but only fetch once typing pauses. Deep links
+  // start with the right query on the very first render.
+  const [searchQuery, setSearchQuery] = useState(searchInput);
+  useEffect(() => {
+    if (searchInput === searchQuery) return;
+    const timer = setTimeout(() => setSearchQuery(searchInput), 250);
+    return () => clearTimeout(timer);
+  }, [searchInput, searchQuery]);
   const [publishFilter, setPublishFilter] = useQueryState("publish", {
     defaultValue: "all",
     clearOnDefault: true,
@@ -101,19 +106,30 @@ export function SceneSearchList({
     defaultValue: "",
     clearOnDefault: true,
   });
-  // Which list the dashboard shows. Not a scene filter: switching it must not
-  // change the scene query or its server prefetch.
   const [view, setView] = useQueryState("view", {
     defaultValue: "scenes",
     clearOnDefault: true,
     parse: (value): DashboardView => (value === "rooms" ? "rooms" : "scenes"),
+  });
+  const scenesActive = view === "scenes";
+  const {
+    workspaces,
+    lastActiveWorkspaceId,
+    defaultWorkspaceId,
+    isPending: isLoadingWorkspaces,
+    isFetchingWorkspaces,
+    isError: isWorkspaceError,
+    refetch: refetchWorkspaces,
+  } = useWorkspaceOptions({
+    enabled: scenesActive,
+    initialData: initialWorkspaces,
   });
   const [manageCategoriesOpen, setManageCategoriesOpen] = useState(false);
   const {
     data: categories,
     isError: isCategoriesError,
     refetch: refetchCategories,
-  } = api.category.list.useQuery();
+  } = api.category.list.useQuery(undefined, { enabled: scenesActive });
   const activeArchiveFilter: ArchiveFilter =
     archiveFilter === "archived" ? "archived" : "active";
   const activePublishFilter: PublishFilter =
@@ -128,35 +144,48 @@ export function SceneSearchList({
 
   // 分類被刪除（或參數無效）時自動清掉篩選
   useEffect(() => {
-    if (!categoryFilter || !categories) return;
+    if (!scenesActive || !categoryFilter || !categories) return;
     if (!categories.some((c) => c.id === categoryFilter)) {
       void setCategoryFilter("");
     }
-  }, [categoryFilter, categories, setCategoryFilter]);
+  }, [scenesActive, categoryFilter, categories, setCategoryFilter]);
 
   const queryWorkspace = useMemo(
     () => workspaces.find((workspace) => workspace.id === workspaceId),
     [workspaces, workspaceId],
   );
-  const effectiveWorkspaceId = queryWorkspace?.id ?? lastActiveWorkspaceId;
+  const effectiveWorkspaceId =
+    queryWorkspace?.id ?? lastActiveWorkspaceId ?? defaultWorkspaceId;
   const selectedWorkspace = useMemo(
     () => workspaces.find((workspace) => workspace.id === effectiveWorkspaceId),
     [effectiveWorkspaceId, workspaces],
   );
 
   useEffect(() => {
-    if (!workspaceId || isLoadingWorkspaces) return;
     if (
-      !z.uuid().safeParse(workspaceId).success ||
-      !workspaces.some((workspace) => workspace.id === workspaceId)
-    ) {
+      !scenesActive ||
+      !workspaceId ||
+      isLoadingWorkspaces ||
+      isFetchingWorkspaces ||
+      isWorkspaceError
+    )
+      return;
+    if (!queryWorkspace) {
       void setWorkspaceId(null);
     }
-  }, [workspaceId, workspaces, isLoadingWorkspaces, setWorkspaceId]);
+  }, [
+    scenesActive,
+    workspaceId,
+    queryWorkspace,
+    isLoadingWorkspaces,
+    isFetchingWorkspaces,
+    isWorkspaceError,
+    setWorkspaceId,
+  ]);
 
   const {
     data,
-    isLoading,
+    isPending,
     isError,
     isFetchingNextPage,
     hasNextPage,
@@ -176,11 +205,14 @@ export function SceneSearchList({
     },
     {
       getNextPageParam: (last: SceneInfinitePage) => last.nextCursor,
-      enabled: !isLoadingWorkspaces && !!effectiveWorkspaceId,
+      enabled: scenesActive && !!effectiveWorkspaceId,
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
     },
   );
+  const isLoading =
+    isLoadingWorkspaces || (!!effectiveWorkspaceId && isPending);
+  const workspaceUnavailable = isWorkspaceError && !effectiveWorkspaceId;
 
   // 當 workspace 或搜尋字串變動時，React Query 會依 key 自動重置/重新抓取。
   const isFirstScrollResetRef = useRef(true);
@@ -213,7 +245,7 @@ export function SceneSearchList({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!scenesActive || !el) return;
     if (!hasNextPage) return;
 
     const bottomMarginPx = Math.max(600, Math.round(window.innerHeight * 0.8));
@@ -237,7 +269,7 @@ export function SceneSearchList({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [scenesActive, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   // A search, category, publish or archive filter turns the page into results.
   const isFiltering =
@@ -266,21 +298,23 @@ export function SceneSearchList({
           <TabsTab value="scenes">{t("dashboard.tabs.scenes")}</TabsTab>
           <TabsTab value="rooms">{t("collaboration.rooms.title")}</TabsTab>
         </TabsList>
-        {/* Both panels stay mounted: the scene list keeps its pagination
-            observer, and room management keeps its retained intents. */}
+        {/* Preserve pagination and retained room intents while inactive. */}
         <TabsPanel value="rooms" keepMounted>
-          <CollaborationRoomList />
+          <CollaborationRoomList active={!scenesActive} />
         </TabsPanel>
         <TabsPanel value="scenes" keepMounted>
           {/* Header Section */}
           <div className="flex flex-col gap-4 pb-2 sm:pb-4">
             <div className="flex w-full items-center gap-2 lg:justify-end">
               <div className="min-w-0 flex-1 lg:max-w-80">
-                <WorkspaceSelector
-                  options={workspaces}
-                  value={effectiveWorkspaceId}
-                  onChange={(workspace) => void setWorkspaceId(workspace.id)}
-                />
+                {/* The selector also subscribes to workspace data. */}
+                <Activity mode={scenesActive ? "visible" : "hidden"}>
+                  <WorkspaceSelector
+                    options={workspaces}
+                    value={effectiveWorkspaceId}
+                    onChange={(workspace) => void setWorkspaceId(workspace.id)}
+                  />
+                </Activity>
               </div>
               {selectedWorkspace ? (
                 <Button
@@ -313,8 +347,8 @@ export function SceneSearchList({
 
           <div className="flex min-w-0 flex-col gap-3">
             <SceneSearchBar
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
+              searchQuery={searchInput}
+              onSearchChange={setSearchInput}
             />
             <DashboardFilters
               publish={activePublishFilter}
@@ -328,7 +362,7 @@ export function SceneSearchList({
             />
             {/* 分類查詢單獨失敗時就地提示並提供重試，不遮蔽已載入的場景清單；
             場景查詢也失敗時交由下方整頁錯誤狀態統一處理（其重試會一併重試分類） */}
-            {isCategoriesError && !isError && (
+            {isCategoriesError && !isError && !workspaceUnavailable && (
               <div className="text-muted-foreground flex items-center gap-2 text-sm">
                 <span>{t("dashboard.categoriesLoadFailed")}</span>
                 <Button
@@ -344,12 +378,15 @@ export function SceneSearchList({
             )}
           </div>
           <CategoryManagementDialog
-            open={manageCategoriesOpen}
+            open={scenesActive && manageCategoriesOpen}
             onOpenChange={setManageCategoriesOpen}
           />
 
-          {isError ? (
-            <div className="border-border border-t py-12 text-center">
+          {isError || workspaceUnavailable ? (
+            <div
+              className="border-border border-t py-12 text-center"
+              role="alert"
+            >
               <div className="text-muted-foreground text-lg">
                 {t("dashboard.loadFailed")}
               </div>
@@ -361,7 +398,8 @@ export function SceneSearchList({
                 variant="outline"
                 className="mt-4"
                 onClick={() => {
-                  void refetch();
+                  if (workspaceUnavailable) void refetchWorkspaces();
+                  else void refetch();
                   if (isCategoriesError) void refetchCategories();
                 }}
               >
@@ -458,7 +496,7 @@ export function SceneSearchList({
               )}
 
               {/* Show results count if searching */}
-              {searchQuery && (
+              {!isLoading && searchQuery && (
                 <SceneResultsCount
                   loadedCount={allItems.length}
                   searchQuery={searchQuery}
@@ -722,6 +760,7 @@ type SceneSearchBarProps = {
 
 function SceneSearchBar({ searchQuery, onSearchChange }: SceneSearchBarProps) {
   const { t } = useAppI18n();
+  const [composition, setComposition] = useState<string | null>(null);
   return (
     <div className="relative">
       <Search
@@ -730,9 +769,20 @@ function SceneSearchBar({ searchQuery, onSearchChange }: SceneSearchBarProps) {
       />
       <Input
         type="text"
+        aria-label={t("search.placeholder")}
         placeholder={t("search.placeholder")}
-        value={searchQuery}
-        onChange={(e) => onSearchChange(e.target.value)}
+        value={composition ?? searchQuery}
+        onCompositionStart={(event) =>
+          setComposition(event.currentTarget.value)
+        }
+        onCompositionEnd={(event) => {
+          setComposition(null);
+          onSearchChange(event.currentTarget.value);
+        }}
+        onChange={(event) => {
+          if (composition !== null) setComposition(event.target.value);
+          else onSearchChange(event.target.value);
+        }}
         className="h-10 pl-10 text-base"
       />
     </div>
