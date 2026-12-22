@@ -185,6 +185,7 @@ export default function ExcalidrawEditor() {
     uploadSceneToCloud,
     sceneChangeConfirm,
     handleSceneChange,
+    handleSetSceneName,
     cancelPendingSceneSave,
   });
 

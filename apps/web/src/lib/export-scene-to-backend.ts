@@ -5,11 +5,16 @@ import type {
 import type {
   AppState,
   BinaryFiles,
+  FileId,
 } from "@drawstuff/excalidraw-adapter/types";
 import { generateEncryptionKey } from "./encryption";
 import { compressData } from "./encode";
 import { FILE_UPLOAD_MAX_BYTES } from "@/config/app-constants";
-import { extractImageFiles, processFilesForUpload } from "./file-processor";
+import {
+  extractImageFiles,
+  processFilesForUpload,
+  type ProcessedFile,
+} from "./file-processor";
 import {
   createOwnedSceneDocumentV4,
   createReadonlyShareDocumentV4,
@@ -30,10 +35,16 @@ export async function prepareSceneDataForExport(
   options?: {
     encrypt?: boolean;
     profile?: BackendSceneStorageProfile;
+    /**
+     * Image files the destination already stores. They stay in the scene
+     * document but are not compressed for upload.
+     */
+    skipFileIds?: ReadonlySet<string>;
   },
 ) {
   const shouldEncrypt = options?.encrypt ?? true;
   const profile = options?.profile ?? "owned-scene";
+  const skipFileIds = options?.skipFileIds;
 
   const encryptionKey = shouldEncrypt
     ? await generateEncryptionKey("string")
@@ -48,17 +59,14 @@ export async function prepareSceneDataForExport(
   );
 
   // 檔案資料：永遠壓縮，根據選項加/不加密
-  const imageFilesMap = extractImageFiles(
-    elements.filter(
-      (element): element is NonDeletedExcalidrawElement => !element.isDeleted,
-    ),
+  const compressedFilesData = await prepareSceneFilesForExport(
+    elements,
     files,
+    {
+      encryptionKey,
+      include: skipFileIds ? (id) => !skipFileIds.has(id) : undefined,
+    },
   );
-  const compressedFilesData = await processFilesForUpload({
-    files: imageFilesMap,
-    encryptionKey,
-    maxBytes: FILE_UPLOAD_MAX_BYTES,
-  });
 
   return {
     compressedSceneData,
@@ -66,6 +74,37 @@ export async function prepareSceneDataForExport(
     /** `null` when `options.encrypt` is false. */
     encryptionKey,
   } as const;
+}
+
+/**
+ * Compresses (and optionally encrypts) the image files that non-deleted
+ * elements reference, limited to the ids `include` accepts.
+ */
+export async function prepareSceneFilesForExport(
+  elements: readonly ExcalidrawElement[],
+  files: BinaryFiles,
+  options: {
+    encryptionKey: string | null;
+    include?: (id: FileId) => boolean;
+  },
+): Promise<ProcessedFile[]> {
+  const imageFilesMap = extractImageFiles(
+    elements.filter(
+      (element): element is NonDeletedExcalidrawElement => !element.isDeleted,
+    ),
+    files,
+  );
+  const { include } = options;
+  if (include) {
+    for (const id of imageFilesMap.keys()) {
+      if (!include(id)) imageFilesMap.delete(id);
+    }
+  }
+  return await processFilesForUpload({
+    files: imageFilesMap,
+    encryptionKey: options.encryptionKey,
+    maxBytes: FILE_UPLOAD_MAX_BYTES,
+  });
 }
 
 export function serializeSceneData(

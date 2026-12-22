@@ -150,6 +150,9 @@ describe("explicit personal destinations inside a room", () => {
         name: "Original name",
       }),
     );
+    expect(mocks.saveScene.mock.calls[0]?.[0]).not.toHaveProperty(
+      "description",
+    );
     expect(mocks.session.syncCurrentScene).not.toHaveBeenCalled();
   });
 });

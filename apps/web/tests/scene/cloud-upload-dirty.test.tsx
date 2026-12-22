@@ -13,6 +13,7 @@ import {
   restorePersonalDraft,
 } from "@/lib/collab/personal-draft";
 import { resumeLocalScenePersistence } from "@/data/local-scene-persistence";
+import { rememberCanvasVersion } from "@/data/local-storage";
 import { STORAGE_KEYS } from "@/config/app-constants";
 import {
   hook,
@@ -63,6 +64,7 @@ function createCanvasApi(): ExcalidrawImperativeAPI {
 
 beforeEach(() => {
   localStorage.clear();
+  rememberCanvasVersion();
   sessionStorage.clear();
   resumeLocalScenePersistence("collaboration-canvas");
   root = createRoot(document.createElement("div"));
@@ -138,28 +140,66 @@ function mountUpload(firstSave = false) {
 }
 
 async function saveWithEdit(edit: () => void) {
-  let began!: () => void;
-  let finish!: (value: { key: string }[]) => void;
-  const started = new Promise<void>((resolve) => {
-    began = resolve;
-  });
-  const pending = new Promise<{ key: string }[]>((resolve) => {
-    finish = resolve;
-  });
-  mocks.startThumbnailUpload.mockImplementation(() => {
-    began();
-    return pending;
-  });
+  // Edit after the snapshot has been sent but before its acknowledgement.
+  const commit = mocks.saveScene.getMockImplementation()!;
+  mocks.saveScene.mockImplementationOnce(
+    async (input: unknown): Promise<unknown> => {
+      edit();
+      return await commit(input);
+    },
+  );
   await act(async () => {
-    const saving = hook().uploadSceneToCloud();
-    await started;
-    edit();
-    finish([{ key: "thumb" }]);
-    expect(await saving).toBe(true);
+    expect(await hook().uploadSceneToCloud()).toBe(true);
   });
 }
 
 describe("acknowledging only the uploaded snapshot", () => {
+  it("writes the matching canvas before accepting the new revision", async () => {
+    mountUpload();
+    await saveWithEdit(() => {
+      localStorage.setItem(
+        STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
+        JSON.stringify([{ id: "other-tab" }]),
+      );
+    });
+    expect(localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS)).toBe(
+      JSON.stringify(scene.elements),
+    );
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_REVISION)).toBe("4");
+  });
+
+  it("accepts a second save while the previous thumbnail is stalled", async () => {
+    mountUpload();
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.startThumbnailUpload.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    try {
+      await act(async () => {
+        const saved = hook().uploadSceneToCloud();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mocks.startThumbnailUpload).toHaveBeenCalledOnce();
+        expect(session.getCurrentSceneIdentity()).toMatchObject({
+          revision: 4,
+          isDirty: false,
+        });
+        session.markCurrentSceneDirty();
+        expect(await saved).toBe(true);
+      });
+      expect(session.isDirty).toBe(true);
+      expect(hook().status).toBe("success");
+      await act(async () => {
+        expect(await hook().uploadSceneToCloud()).toBe(true);
+        expect(mocks.saveScene).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+      expect(hook().status).toBe("success");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps newer edits dirty while advancing the real session revision", async () => {
     mountUpload();
     await saveWithEdit(() => {
@@ -284,7 +324,26 @@ describe("acknowledging only the uploaded snapshot", () => {
     },
   );
 
-  it("does not roll back a newer rename revision while finishing the thumbnail", async () => {
+  it("does not attach another tab's cached canvas to a late cloud acknowledgement", async () => {
+    mountUpload();
+    await saveWithEdit(() => {
+      localStorage.setItem(STORAGE_KEYS.CURRENT_SCENE_ID, "other");
+      localStorage.setItem(STORAGE_KEYS.CURRENT_SCENE_REVISION, "9");
+      localStorage.setItem(STORAGE_KEYS.CURRENT_SCENE_IS_DIRTY, "true");
+    });
+    expect(session.getCurrentSceneIdentity()).toMatchObject({
+      id: "scene",
+      revision: 4,
+      isDirty: false,
+    });
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_ID)).toBe("other");
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_REVISION)).toBe("9");
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_IS_DIRTY)).toBe(
+      "true",
+    );
+  });
+
+  it("does not roll back a newer rename revision while committing", async () => {
     mountUpload();
     await saveWithEdit(() => {
       scene.appState.name = "Renamed";

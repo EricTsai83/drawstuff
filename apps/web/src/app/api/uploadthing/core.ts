@@ -308,7 +308,7 @@ export const uploadRouter = {
       finalizeAuthorityAssetUpload(db, metadata, file),
     ),
 
-  // 新增：場景縮圖上傳（不做內容去重，最後寫入生效）
+  // 縮圖只能套用到產生它的場景版本。
   sceneThumbnailUploader: f({
     blob: {
       maxFileSize: getMaxFileSizeString(FILE_UPLOAD_MAX_BYTES),
@@ -318,12 +318,17 @@ export const uploadRouter = {
     .input(
       z.object({
         sceneId: z.uuid(),
+        revision: z.number().int().positive(),
       }),
     )
     .middleware(async ({ input, files }) => {
       assertFileSizes(files, FILE_UPLOAD_MAX_BYTES);
       const session = await requireSceneOwner(input.sceneId);
-      return { userId: session.user.id, sceneId: input.sceneId } as const;
+      return {
+        userId: session.user.id,
+        sceneId: input.sceneId,
+        revision: input.revision,
+      } as const;
     })
     .onUploadComplete(async ({ metadata, file }) => {
       const sceneId = metadata.sceneId;
@@ -332,6 +337,7 @@ export const uploadRouter = {
         // 舊縮圖或這次落敗的上傳）由 helper 刪除或進 durable queue。
         await replaceSceneThumbnail({
           sceneId,
+          revision: metadata.revision,
           fileKey: file.key,
           fileUrl: file.ufsUrl,
           deleteObject: (key) =>

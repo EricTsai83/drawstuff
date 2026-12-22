@@ -13,10 +13,21 @@ import {
 import { stringToBase64, toByteString } from "@/lib/encode";
 import { normalizeToArrayBuffer } from "@/lib/array-buffer";
 import {
+  cleanUnusedFiles,
+  saveToLocalStorage,
   getCurrentSceneSnapshot,
   exportSceneThumbnail,
 } from "@/lib/excalidraw";
-import { prepareSceneDataForExport } from "@/lib/export-scene-to-backend";
+import {
+  prepareSceneDataForExport,
+  prepareSceneFilesForExport,
+} from "@/lib/export-scene-to-backend";
+import {
+  clearLocalSceneContent,
+  matchesStoredScene,
+} from "@/data/local-storage";
+import { withRequestDeadline } from "@/lib/request-deadline";
+import { createTransferGate } from "@/lib/collab/bounded-containers";
 import { useUploadThing } from "@/lib/uploadthing";
 import { renderPublishedArtifacts } from "@/lib/render-published-artifacts";
 import { usePublishedArtifactUpload } from "@/hooks/use-published-artifacts";
@@ -36,6 +47,9 @@ import {
   hasSceneContentChanged,
 } from "@/lib/scene-content";
 import { sha256Hex } from "@/lib/sha256";
+
+const MAX_CONCURRENT_ASSET_UPLOADS = 4;
+const PREVIEW_TIMEOUT_MS = 30_000;
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -91,20 +105,12 @@ export function useCloudUpload(
   );
   const {
     currentSceneId,
-    currentWorkspaceId,
-    lastSyncedRevision,
     syncCurrentScene,
     clearCurrentScene,
     markCurrentSceneDirty,
     getCanvasSaveGeneration,
     getCurrentSceneIdentity,
   } = useSceneSession();
-  const currentSceneIdRef = useRef<string | undefined>(currentSceneId);
-  currentSceneIdRef.current = currentSceneId;
-  const currentWorkspaceIdRef = useRef<string | undefined>(currentWorkspaceId);
-  currentWorkspaceIdRef.current = currentWorkspaceId;
-  const lastSyncedRevisionRef = useRef<number | undefined>(lastSyncedRevision);
-  lastSyncedRevisionRef.current = lastSyncedRevision;
   const utils = api.useUtils();
   const { t } = useAppI18n();
   // 只解構 startUpload：useUploadThing 回傳物件每次 render 都是新的，
@@ -154,13 +160,21 @@ export function useCloudUpload(
         onSceneNotFoundError();
         return false;
       }
-      const capturedSceneId = currentSceneIdRef.current;
+      const {
+        id: capturedSceneId,
+        workspaceId: capturedWorkspaceId,
+        revision: localRevision,
+      } = getCurrentSceneIdentity();
       const capturedGeneration = getCanvasSaveGeneration();
-      const capturedWorkspaceId = currentWorkspaceIdRef.current;
-      let capturedRevision =
+      const stillOnPersonalCanvas = () =>
+        !detached &&
+        getEditorStorageMode() === "personal" &&
+        getCanvasSaveGeneration() === capturedGeneration &&
+        getCurrentSceneIdentity().id === capturedSceneId;
+      const capturedRevision =
         detached && options?.roomAction === "source"
           ? preservedSourceScene()?.revision
-          : lastSyncedRevisionRef.current;
+          : localRevision;
       uploadInFlightRef.current = true;
       setStatus("uploading");
       setLastConflict(null);
@@ -191,17 +205,6 @@ export function useCloudUpload(
 
         // 準備資料（場景 JSON 與檔案皆壓縮；不加密）並存 DB
         try {
-          // 利用與 export 相同的序列化流程，但不加密
-          const prepared = await prepareSceneDataForExport(
-            elements,
-            appState,
-            files,
-            { encrypt: false, profile: "owned-scene" },
-          );
-          const base64Data = stringToBase64(
-            toByteString(prepared.compressedSceneData),
-            true,
-          );
           const safeNameFromState =
             (appState.name ?? t("labels.untitled")).trim() ||
             t("labels.untitled");
@@ -229,38 +232,28 @@ export function useCloudUpload(
             effectiveSceneId = options?.existingSceneId ?? capturedSceneId;
           }
 
-          // Auto-recover missing revision: fetch from remote before saving.
-          // Only the ref is updated here — we intentionally avoid calling
-          // syncCurrentScene() because it would reset isDirty to false while
-          // we are in the middle of uploading dirty content.
-          // The server-side optimistic lock is the real safety net — if another
-          // client updated in between, the server rejects with SCENE_CONFLICT.
-          if (
-            detached &&
-            options?.roomAction === "source" &&
-            capturedRevision === undefined
-          ) {
-            setStatus("error");
-            toast.error(t("toast.scene.versionCheckFailed"));
-            return false;
-          }
+          // A missing base revision cannot be reconstructed from today's
+          // server version. Offer the same choices as any other conflict.
           if (
             effectiveSceneId !== undefined &&
             capturedRevision === undefined
           ) {
-            try {
-              const remoteMeta = await getSceneMetaBySceneId(effectiveSceneId);
-              if (remoteMeta?.revision !== undefined) {
-                capturedRevision = remoteMeta.revision;
+            const remote = detached
+              ? null
+              : await getSceneMetaBySceneId(effectiveSceneId);
+            if (remote?.revision !== undefined) {
+              if (stillOnPersonalCanvas()) {
+                setLastConflict({
+                  sceneId: effectiveSceneId,
+                  remoteRevision: remote.revision,
+                });
               }
-            } catch {
-              // ignore fetch errors — will proceed without revision
-            }
-            if (capturedRevision === undefined) {
+              setStatus("idle");
+            } else {
               setStatus("error");
               toast.error(t("toast.scene.versionCheckFailed"));
-              return false;
             }
+            return false;
           }
 
           // 優先使用呼叫端顯式傳入的 workspaceId（例如首次上傳 Dialog），
@@ -273,23 +266,56 @@ export function useCloudUpload(
             return false;
           }
 
+          // 只準備這個場景還沒有的資產：既有場景先取一次已存的 file id 集合，
+          // 同一張圖重複存檔就不再壓縮、雜湊、上傳，也不會產生「上傳 → 伺服器
+          // 以身份衝突拒絕 → 刪除剛上傳的物件」的往返。場景文件仍完整列出所有
+          // 檔案。查詢失敗就退回全部準備——伺服器端的身份唯一性仍把重複當重試
+          // 拒絕，只是多花流量。
+          let storedFileIds = new Set<string>();
+          if (effectiveSceneId !== undefined && Object.keys(files).length > 0) {
+            try {
+              const assetState = await readSceneAssetFileIdsAction({
+                sceneId: effectiveSceneId,
+              });
+              if (assetState.ok) {
+                storedFileIds = new Set(assetState.fileIds);
+              }
+            } catch (stateErr) {
+              console.error("Failed to read stored scene assets:", stateErr);
+            }
+          }
+
+          // 利用與 export 相同的序列化流程，但不加密
+          const prepared = await prepareSceneDataForExport(
+            elements,
+            appState,
+            files,
+            {
+              encrypt: false,
+              profile: "owned-scene",
+              skipFileIds: storedFileIds,
+            },
+          );
+          const base64Data = stringToBase64(
+            toByteString(prepared.compressedSceneData),
+            true,
+          );
+
           // 上傳壓縮檔案（不加密），與 sceneId 關聯。Excalidraw file id 隨上傳
           // input 顯式帶出，不再藏在檔名裡——檔名不是身份。
-          const filesToUpload: Array<{
-            file: File;
-            excalidrawFileId: string;
-          }> = prepared.compressedFilesData.map((f) => {
-            const bufferForFile = normalizeToArrayBuffer(f.buffer);
-            return {
-              file: new File([bufferForFile], "asset", {
+          type AssetUpload = { file: File; excalidrawFileId: string };
+          const toAssetUploads = (
+            processed: typeof prepared.compressedFilesData,
+          ): AssetUpload[] =>
+            processed.map((f) => ({
+              file: new File([normalizeToArrayBuffer(f.buffer)], "asset", {
                 type: "application/octet-stream",
               }),
               excalidrawFileId: f.id,
-            };
-          });
+            }));
+          const filesToUpload = toAssetUploads(prepared.compressedFilesData);
 
           const sceneName = options?.name ?? safeNameFromState;
-          const sceneDescription = options?.description ?? "";
           const createdNewScene = effectiveSceneId === undefined;
           let targetSceneId = effectiveSceneId;
           let expectedRevision = capturedRevision;
@@ -297,7 +323,7 @@ export function useCloudUpload(
           if (!targetSceneId) {
             const draftResult = await createSceneDraftAction({
               name: sceneName,
-              description: sceneDescription,
+              description: options?.description ?? "",
               workspaceId: effectiveWorkspaceId,
             });
 
@@ -348,71 +374,56 @@ export function useCloudUpload(
 
           const uploadedAssetKeys: string[] = [];
 
+          // 同時最多 MAX_CONCURRENT_ASSET_UPLOADS 個檔案在雜湊／上傳，大量圖片
+          // 不會一次佔滿頻寬與記憶體。一旦有檔案失敗，這次存檔注定不提交，排隊
+          // 中的檔案就不再上傳（上傳了也只會被清掉）；已在途的照常完成並記下
+          // key 供清理。不做自動重試。
           const uploadAssetFiles = async (
-            files: typeof filesToUpload,
+            files: AssetUpload[],
           ): Promise<boolean> => {
             if (files.length === 0) {
               return true;
             }
-            const perFileUploads = files.map(
-              async ({ file, excalidrawFileId }) => {
-                const contentHash = await sha256Hex(file);
-                const uploadResult = await startAssetUpload([file], {
-                  sceneId: sceneIdForCommit,
-                  excalidrawFileId,
-                  contentHash,
-                });
-                return assertSingleUploadResult(
-                  uploadResult,
-                  `Asset ${excalidrawFileId}`,
-                );
-              },
+            const gate = createTransferGate(MAX_CONCURRENT_ASSET_UPLOADS);
+            let failure: { reason: unknown } | undefined;
+            const keys = await Promise.all(
+              files.map(({ file, excalidrawFileId }) =>
+                gate.run(async () => {
+                  if (failure) return undefined;
+                  try {
+                    const contentHash = await sha256Hex(file);
+                    const uploadResult = await startAssetUpload([file], {
+                      sceneId: sceneIdForCommit,
+                      excalidrawFileId,
+                      contentHash,
+                    });
+                    return assertSingleUploadResult(
+                      uploadResult,
+                      `Asset ${excalidrawFileId}`,
+                    );
+                  } catch (error) {
+                    failure ??= { reason: error };
+                    return undefined;
+                  }
+                }),
+              ),
             );
-
-            const settledUploads = await Promise.allSettled(perFileUploads);
-            for (const entry of settledUploads) {
-              if (entry.status === "fulfilled") {
-                uploadedAssetKeys.push(entry.value);
-              }
+            for (const key of keys) {
+              if (key !== undefined) uploadedAssetKeys.push(key);
             }
 
-            const failedUpload = settledUploads.find(
-              (entry): entry is PromiseRejectedResult =>
-                entry.status === "rejected",
-            );
-            if (failedUpload) {
+            if (failure) {
               console.error(
                 "Asset upload failed before scene save:",
-                failedUpload.reason,
+                failure.reason,
               );
               return false;
             }
             return true;
           };
 
-          // 只上傳這個場景還沒有的資產：既有場景先取一次已存的 file id 集合，
-          // 同一張圖重複存檔就不再產生「上傳 → 伺服器以身份衝突拒絕 → 刪除剛
-          // 上傳的物件」的往返。查詢失敗就退回全部上傳——伺服器端的身份唯一
-          // 性仍把重複當重試拒絕，只是多花流量。
-          let existingFileIds = new Set<string>();
-          if (!createdNewScene && filesToUpload.length > 0) {
-            try {
-              const assetState = await readSceneAssetFileIdsAction({
-                sceneId: sceneIdForCommit,
-              });
-              if (assetState.ok) {
-                existingFileIds = new Set(assetState.fileIds);
-              }
-            } catch (stateErr) {
-              console.error("Failed to read stored scene assets:", stateErr);
-            }
-          }
-
-          const filesMissingOnScene = filesToUpload.filter(
-            ({ excalidrawFileId }) => !existingFileIds.has(excalidrawFileId),
-          );
-          if (!(await uploadAssetFiles(filesMissingOnScene))) {
-            if (!detached) markCurrentSceneDirty();
+          if (!(await uploadAssetFiles(filesToUpload))) {
+            if (stillOnPersonalCanvas()) markCurrentSceneDirty();
             await cleanupUploadedAssetKeys(uploadedAssetKeys);
             await rollbackCreatedDraft();
             setStatus("error");
@@ -424,7 +435,10 @@ export function useCloudUpload(
             await saveSceneAction({
               id: sceneIdForCommit,
               name: sceneName,
-              description: sceneDescription,
+              // Canvas-only saves preserve the description. An explicit "" clears it.
+              ...(options?.description !== undefined
+                ? { description: options.description }
+                : {}),
               workspaceId: effectiveWorkspaceId,
               data: base64Data,
               categories: options?.categories,
@@ -438,13 +452,35 @@ export function useCloudUpload(
             if (!result.ok && result.error === APP_ERROR.SCENE_ASSETS_MISSING) {
               // 伺服器拒絕提交缺少資產紀錄的文件（紀錄可能被並發清理或 GC
               // 回收，或上面的 skip 讀到過期集合）。重新上傳缺少的資產後重試
-              // 一次；再失敗則走一般失敗路徑，場景保持 dirty。
+              // 一次；再失敗則走一般失敗路徑，場景保持 dirty。先前因已存而略過
+              // 準備的檔案，這時才補壓縮。
               const missingIds = new Set(result.missingFileIds ?? []);
-              const retryFiles = filesToUpload.filter(({ excalidrawFileId }) =>
-                missingIds.has(excalidrawFileId),
+              const preparedIds = new Set(
+                filesToUpload.map(({ excalidrawFileId }) => excalidrawFileId),
               );
-              if (
+              const unpreparedIds = new Set(
+                [...missingIds].filter((id) => !preparedIds.has(id)),
+              );
+              const canRetry =
                 missingIds.size > 0 &&
+                [...unpreparedIds].every((id) => storedFileIds.has(id));
+              const retryFiles = canRetry
+                ? [
+                    ...filesToUpload.filter(({ excalidrawFileId }) =>
+                      missingIds.has(excalidrawFileId),
+                    ),
+                    ...(unpreparedIds.size > 0
+                      ? toAssetUploads(
+                          await prepareSceneFilesForExport(elements, files, {
+                            encryptionKey: null,
+                            include: (id) => unpreparedIds.has(id),
+                          }),
+                        )
+                      : []),
+                  ]
+                : [];
+              if (
+                canRetry &&
                 retryFiles.length === missingIds.size &&
                 (await uploadAssetFiles(retryFiles))
               ) {
@@ -452,19 +488,25 @@ export function useCloudUpload(
               }
             }
           } catch (saveErr) {
-            if (!detached) markCurrentSceneDirty();
+            if (stillOnPersonalCanvas()) markCurrentSceneDirty();
             await cleanupUploadedAssetKeys(uploadedAssetKeys);
-            await rollbackCreatedDraft();
+            // A lost response can follow a successful commit. Finalization
+            // keeps the draft revision, so even that revision cannot prove
+            // the scene is disposable. Only clean up unreferenced assets.
             throw saveErr;
           }
 
           if (!result.ok) {
-            if (!detached) markCurrentSceneDirty();
+            if (stillOnPersonalCanvas()) markCurrentSceneDirty();
             await cleanupUploadedAssetKeys(uploadedAssetKeys);
-            await rollbackCreatedDraft();
+            if (
+              result.error !== APP_ERROR.SCENE_CONFLICT &&
+              result.error !== APP_ERROR.SCENE_NOT_FOUND
+            )
+              await rollbackCreatedDraft();
 
             if (result.error === APP_ERROR.SCENE_NOT_FOUND) {
-              if (!createdNewScene && !detached) {
+              if (!createdNewScene && stillOnPersonalCanvas()) {
                 clearCurrentScene();
                 onSceneNotFoundError();
               }
@@ -473,6 +515,7 @@ export function useCloudUpload(
             }
             if (result.error === APP_ERROR.SCENE_CONFLICT) {
               setStatus("idle");
+              if (!detached && !stillOnPersonalCanvas()) return false;
               setLastConflict({
                 ...(detached ? { roomSource: true } : {}),
                 sceneId: result.data?.id ?? sceneIdForCommit,
@@ -483,85 +526,6 @@ export function useCloudUpload(
             throw new Error(result.message ?? result.error);
           }
           const { id, revision, isPublished } = result.data;
-
-          const uploadThumbnail = async () => {
-            try {
-              const pngBlob = await exportSceneThumbnail(
-                elements,
-                appState,
-                files,
-              );
-              const thumbnailFile = new File([pngBlob], "thumbnail.png", {
-                type: "image/png",
-              });
-              const thumbnailResult = await startThumbnailUpload(
-                [thumbnailFile],
-                {
-                  sceneId: id,
-                },
-              );
-              assertSingleUploadResult(thumbnailResult, "Thumbnail");
-            } catch (thumbErr) {
-              // 縮圖失敗不影響已完成的 scene + asset commit
-              console.error(
-                "Failed to generate/upload thumbnail after cloud upload:",
-                thumbErr,
-              );
-            }
-          };
-
-          // 已發布場景：公開頁讀的是渲染成品而不是即時 sceneData，所以每次儲存後
-          // 由作者的瀏覽器重新渲染淺／深兩份 SVG 並替換（render once, serve many）。
-          // 與縮圖同一策略：失敗只記錄，不影響已 commit 的儲存；沒有成品或版本落後
-          // 的舊場景也靠這裡在下次儲存自動補齊。
-          const uploadPublishedRender = async () => {
-            if (!isPublished) return;
-            let rendered: Awaited<
-              ReturnType<typeof renderPublishedArtifacts>
-            > | null = null;
-            try {
-              rendered = await renderPublishedArtifacts({
-                elements,
-                appState,
-                files,
-              });
-              const artifacts = await uploadPublishedArtifacts({
-                sceneId: id,
-                rendered,
-                revision,
-              });
-              const outcome = await setPublishedArtifactsAsync({
-                id,
-                artifacts,
-              });
-              if (!outcome.applied) {
-                // Expected races (another tab rendered a newer revision, the
-                // scene was unpublished meanwhile): nothing for the author to
-                // act on, the next save re-renders anyway.
-                console.warn(
-                  "Published artifacts were not applied:",
-                  outcome.reason,
-                );
-              }
-            } catch (renderErr) {
-              // The save itself is committed; only the public page is stale.
-              // Say so — a silent console line would hide an oversized artifact
-              // (upload limit) or a broken render until a visitor notices.
-              console.error(
-                "Failed to render/upload published artifacts after cloud upload:",
-                renderErr,
-              );
-              toast.error(
-                rendered
-                  ? t("app.cloudUpload.toast.error.publishedArtifactsUpload", {
-                      size: formatMegabytes(rendered.artifact.size),
-                    })
-                  : t("app.cloudUpload.toast.error.publishedArtifactsRender"),
-              );
-            }
-          };
-
-          await Promise.all([uploadThumbnail(), uploadPublishedRender()]);
 
           if (detached || getEditorStorageMode() === "room") {
             if (!detached || options?.roomAction === "source") {
@@ -578,10 +542,7 @@ export function useCloudUpload(
                 detached ? undefined : capturedGeneration,
               );
             }
-          } else if (
-            currentSceneIdRef.current === capturedSceneId &&
-            getCanvasSaveGeneration() === capturedGeneration
-          ) {
+          } else if (stillOnPersonalCanvas()) {
             const current = getCurrentSceneSnapshot(excalidrawAPI);
             const hasNewChanges =
               !current || hasSceneContentChanged(current, capturedContent);
@@ -590,13 +551,123 @@ export function useCloudUpload(
               identity.id === String(id)
                 ? Math.max(revision, identity.revision ?? 0)
                 : revision;
+            // Another tab may have cached different content at the same
+            // base revision. Pair this acknowledgement with our own canvas.
+            if (matchesStoredScene(identity)) {
+              if (
+                !current ||
+                !saveToLocalStorage(
+                  current.elements,
+                  current.appState,
+                  cleanUnusedFiles(current.elements, current.files),
+                )
+              ) {
+                clearLocalSceneContent();
+              }
+            }
             syncCurrentScene({
+              fromCloudSave: true,
               id: String(id),
               revision: acknowledgedRevision,
               workspaceId: effectiveWorkspaceId,
               ...(hasNewChanges ? { isDirty: true } : {}),
             });
           }
+
+          const uploadThumbnail = async () => {
+            try {
+              await withRequestDeadline(PREVIEW_TIMEOUT_MS, async (signal) => {
+                const pngBlob = await exportSceneThumbnail(
+                  elements,
+                  appState,
+                  files,
+                );
+                signal.throwIfAborted();
+                const thumbnailFile = new File([pngBlob], "thumbnail.png", {
+                  type: "image/png",
+                });
+                const thumbnailResult = await startThumbnailUpload(
+                  [thumbnailFile],
+                  {
+                    sceneId: id,
+                    revision,
+                  },
+                );
+                assertSingleUploadResult(thumbnailResult, "Thumbnail");
+                // A visible dashboard may have refetched before the callback.
+                void utils.scene.getUserScenesInfinite.invalidate();
+              });
+            } catch (thumbErr) {
+              // 縮圖失敗不影響已完成的 scene + asset commit
+              console.error(
+                "Failed to generate/upload thumbnail after cloud upload:",
+                thumbErr,
+              );
+            }
+          };
+
+          // 已發布場景：公開頁讀的是渲染成品而不是即時 sceneData，所以每次儲存後
+          // 由作者的瀏覽器重新渲染淺／深兩份 SVG 並替換（render once, serve many）。
+          // 與縮圖同一策略：失敗只記錄，不影響已 commit 的儲存；沒有成品或版本落後
+          // 的舊場景也靠這裡在下次儲存自動補齊。
+          const uploadPublishedRender = async () => {
+            if (!isPublished) return;
+            let artifactBytes: number | undefined;
+            try {
+              const rendered = await withRequestDeadline(
+                PREVIEW_TIMEOUT_MS,
+                () => renderPublishedArtifacts({ elements, appState, files }),
+              );
+              artifactBytes = rendered.artifact.size;
+              // Budget separately for slow uplinks, allowing 8s per MiB
+              // (roughly 1 Mbps) in addition to normal request overhead.
+              const uploadTimeoutMs =
+                PREVIEW_TIMEOUT_MS +
+                Math.ceil(artifactBytes / (1024 * 1024)) * 8000;
+              await withRequestDeadline(uploadTimeoutMs, async (signal) => {
+                const artifacts = await uploadPublishedArtifacts({
+                  sceneId: id,
+                  rendered,
+                  revision,
+                });
+                signal.throwIfAborted();
+                const outcome = await setPublishedArtifactsAsync({
+                  id,
+                  artifacts,
+                });
+                if (!outcome.applied) {
+                  // Expected races (another tab rendered a newer revision, the
+                  // scene was unpublished meanwhile): nothing for the author to
+                  // act on, the next save re-renders anyway.
+                  console.warn(
+                    "Published artifacts were not applied:",
+                    outcome.reason,
+                  );
+                }
+              });
+            } catch (renderErr) {
+              // The save itself is committed; only the public page is stale.
+              // Say so — a silent console line would hide an oversized artifact
+              // (upload limit) or a broken render until a visitor notices.
+              console.error(
+                "Failed to render/upload published artifacts after cloud upload:",
+                renderErr,
+              );
+              toast.error(
+                artifactBytes !== undefined
+                  ? t("app.cloudUpload.toast.error.publishedArtifactsUpload", {
+                      size: formatMegabytes(artifactBytes),
+                    })
+                  : t("app.cloudUpload.toast.error.publishedArtifactsRender"),
+              );
+            }
+          };
+
+          // Both callbacks are revision-guarded and report their own errors.
+          // A slow preview must not block the next save or navigation.
+          void uploadThumbnail();
+          void uploadPublishedRender();
+
           setStatus("success");
 
           // 可選地顯示成功 toast（由呼叫端統一顯示避免重複）

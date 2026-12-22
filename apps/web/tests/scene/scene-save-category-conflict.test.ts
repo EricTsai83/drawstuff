@@ -48,6 +48,32 @@ beforeEach(async () => {
     .values({ id: OWNER, name: "Owner", email: "owner@example.com" });
 });
 
+it.each([
+  { changes: {}, expected: "Notes" },
+  { changes: { description: "" }, expected: "" },
+])(
+  "persists description as '$expected' after saving $changes",
+  async ({ changes, expected }) => {
+    const input = { name: "Scene", data: await emptySceneData() };
+    const created = await saveOwnedScene({
+      userId: OWNER,
+      input: { ...input, description: "Notes" },
+    });
+    if (created.status !== "success") throw new Error("Failed to create scene");
+    const { id, revision } = created.data;
+    const saved = await saveOwnedScene({
+      userId: OWNER,
+      input: { ...input, ...changes, id, expectedRevision: revision },
+    });
+    expect(saved.status).toBe("success");
+    const [row] = await testDb
+      .select({ description: schema.scene.description })
+      .from(schema.scene)
+      .where(eq(schema.scene.id, id));
+    expect(row?.description).toBe(expected);
+  },
+);
+
 describe("concurrent saves introducing the same new category (plan 03 M6)", () => {
   // PGlite 只有單一 session，兩個 transaction 會被驅動層序列化，因此真正的
   // 23505 race window 在這個 harness 裡無法重現；這個測試釘住的是使用者可見

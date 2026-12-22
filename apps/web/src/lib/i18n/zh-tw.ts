@@ -414,6 +414,8 @@ export const zhTW = {
     "公開連結已建立；任何取得連結的人都能檢視，公開內容未加密。",
   "publish.toast.unpublished": "此場景已設為私人。",
   "publish.toast.copied": "已複製公開連結。",
+  "publish.toast.copyFailed":
+    "場景已公開，但無法自動複製。請手動複製下方連結。",
   "publish.toast.failed": "更新發布狀態失敗，請再試一次。",
   "publish.toast.preparing": "正在產生公開版本",
   "publish.toast.renderFailed": "無法產生此場景的公開版本，請再試一次。",

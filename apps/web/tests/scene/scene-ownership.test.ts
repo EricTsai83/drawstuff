@@ -45,13 +45,43 @@ describe("scene router ownership predicates", () => {
   // 所以既不會改到別人的列，也不會揭露該 scene 是否存在。
   it("refuses to rename another user's scene", async () => {
     await expect(
-      callerFor(INTRUDER).scene.renameScene({ id: sceneId, name: "Stolen" }),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      callerFor(INTRUDER).scene.renameScene({
+        id: sceneId,
+        name: "Stolen",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
     expect(await sceneRow()).toMatchObject({ name: "Mine" });
 
     await expect(
-      callerFor(OWNER).scene.renameScene({ id: sceneId, name: "Renamed" }),
+      callerFor(OWNER).scene.renameScene({
+        id: sceneId,
+        name: "Renamed",
+        expectedRevision: 1,
+      }),
     ).resolves.toMatchObject({ id: sceneId });
+  });
+
+  it("rejects a rename based on a stale revision without advancing the canvas", async () => {
+    await testDb
+      .update(schema.scene)
+      .set({ revision: 2 })
+      .where(eq(schema.scene.id, sceneId));
+    await expect(
+      callerFor(OWNER).scene.renameScene({
+        id: sceneId,
+        name: "Stale",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await sceneRow()).toMatchObject({ name: "Mine" });
+    await expect(
+      callerFor(OWNER).scene.renameScene({
+        id: sceneId,
+        name: "Fresh",
+        expectedRevision: 2,
+      }),
+    ).resolves.toEqual({ id: sceneId, revision: 3 });
   });
 
   it("refuses to archive another user's scene", async () => {

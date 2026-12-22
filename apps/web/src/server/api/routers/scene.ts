@@ -459,7 +459,13 @@ export const sceneRouter = createTRPCRouter({
     }),
 
   renameScene: protectedProcedure
-    .input(z.object({ id: z.uuid(), name: sceneNameSchema }))
+    .input(
+      z.object({
+        id: z.uuid(),
+        name: sceneNameSchema,
+        expectedRevision: z.number().int().min(1),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       const updated = await ctx.db
         .update(scene)
@@ -468,11 +474,20 @@ export const sceneRouter = createTRPCRouter({
           updatedAt: new Date(),
           revision: sql`${scene.revision} + 1`,
         })
-        .where(and(eq(scene.id, input.id), eq(scene.userId, ctx.auth.user.id)))
+        .where(
+          and(
+            eq(scene.id, input.id),
+            eq(scene.userId, ctx.auth.user.id),
+            eq(scene.revision, input.expectedRevision),
+          ),
+        )
         .returning({ id: scene.id, revision: scene.revision });
 
       if (!updated[0]?.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Scene not found" });
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Scene changed or no longer available",
+        });
       }
 
       return { id: updated[0].id, revision: updated[0].revision };

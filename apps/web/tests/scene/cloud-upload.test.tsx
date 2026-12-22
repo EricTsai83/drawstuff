@@ -97,7 +97,6 @@ describe("useCloudUpload success path", () => {
     expect(mocks.saveScene).toHaveBeenCalledWith({
       id: "scene-1",
       name: "My scene",
-      description: "",
       workspaceId: "ws-1",
       data: "AQID",
       categories: undefined,
@@ -119,9 +118,10 @@ describe("useCloudUpload success path", () => {
     });
     expect(mocks.startThumbnailUpload).toHaveBeenCalledWith(
       [expect.any(File)],
-      { sceneId: "scene-1" },
+      { sceneId: "scene-1", revision: 4 },
     );
     expect(mocks.session.syncCurrentScene).toHaveBeenCalledWith({
+      fromCloudSave: true,
       id: "scene-1",
       revision: 4,
       workspaceId: "ws-1",
@@ -129,17 +129,35 @@ describe("useCloudUpload success path", () => {
     expect(mocks.toastSuccess).toHaveBeenCalledWith(
       en["app.cloudUpload.toast.success"],
     );
-    expect(mocks.invalidateScenes).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateScenes).toHaveBeenCalledTimes(2);
     expect(mocks.invalidateCategories).toHaveBeenCalledTimes(1);
     expect(hook().status).toBe("success");
     expect(mocks.cleanupSceneAssetUploads).not.toHaveBeenCalled();
     expect(mocks.deleteScene).not.toHaveBeenCalled();
   });
 
+  it("allows an explicit empty description to clear existing notes", async () => {
+    await expect(upload({ description: "" })).resolves.toBe(true);
+    expect(mocks.saveScene).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "" }),
+    );
+  });
+
   it("skips assets the scene already stores and honours caller overrides", async () => {
     mocks.readSceneAssetFileIds.mockResolvedValue({
       ok: true,
       fileIds: ["file-1"],
+    });
+    mocks.getCurrentSceneSnapshot.mockReturnValue({
+      elements: [{ id: "img", type: "image", fileId: "file-1" }],
+      appState: { name: "  My scene  " },
+      files: { "file-1": {} },
+    });
+    // The real helper leaves skipped files out of `compressedFilesData`.
+    mocks.prepareSceneDataForExport.mockResolvedValue({
+      compressedSceneData: SCENE_BYTES,
+      compressedFilesData: [],
+      encryptionKey: null,
     });
     await expect(
       upload({
@@ -149,6 +167,12 @@ describe("useCloudUpload success path", () => {
         suppressSuccessToast: true,
       }),
     ).resolves.toBe(true);
+    expect(mocks.prepareSceneDataForExport).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ skipFileIds: new Set(["file-1"]) }),
+    );
     expect(mocks.startAssetUpload).not.toHaveBeenCalled();
     expect(mocks.saveScene).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -180,15 +204,17 @@ describe("useCloudUpload success path", () => {
     );
   });
 
-  it("recovers a missing revision from the server before committing", async () => {
+  it("offers conflict recovery instead of committing against an unknown version", async () => {
     mocks.session.lastSyncedRevision = undefined;
     rerender();
     mocks.getSceneMeta.mockResolvedValue({ revision: 9 });
-    await expect(upload()).resolves.toBe(true);
-    expect(mocks.getSceneMeta).toHaveBeenCalledWith("scene-1");
-    expect(mocks.saveScene).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedRevision: 9 }),
-    );
+    await expect(upload()).resolves.toBe(false);
+    expect(hook().lastConflict).toEqual({
+      sceneId: "scene-1",
+      remoteRevision: 9,
+    });
+    expect(mocks.saveScene).not.toHaveBeenCalled();
+    expect(mocks.startAssetUpload).not.toHaveBeenCalled();
   });
 
   it("leaves published artifacts alone for a private scene", async () => {
@@ -208,6 +234,9 @@ describe("useCloudUpload success path", () => {
       files: {},
     });
     // One artifact now serves both themes, so one object is uploaded.
+    await vi.waitFor(() =>
+      expect(mocks.setPublishedArtifacts).toHaveBeenCalledOnce(),
+    );
     expect(mocks.startArtifactUpload).toHaveBeenCalledTimes(1);
     mocks.startArtifactUpload.mock.calls.forEach(([files, input]) => {
       const [file] = files as File[];
@@ -234,6 +263,7 @@ describe("useCloudUpload success path", () => {
     mocks.startArtifactUpload.mockRejectedValue(new Error("svg down"));
     await expect(upload()).resolves.toBe(true);
     expect(mocks.setPublishedArtifacts).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
     expect(console.error).toHaveBeenCalledWith(
       "Failed to render/upload published artifacts after cloud upload:",
       expect.any(Error),

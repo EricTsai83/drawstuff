@@ -22,6 +22,7 @@ import {
   stripLegacyRoomKeyFragment,
 } from "@/lib/collab/room-link";
 import type { AuthSessionData } from "@/lib/types";
+import { getEditorStorageMode } from "@/lib/editor-storage-mode";
 import { clearCanvasForWorkspaceDeletion } from "@/lib/workspace-deletion";
 
 type CloudUpload = ReturnType<typeof useCloudUpload>;
@@ -40,6 +41,7 @@ export function useEditorCollaboration(options: {
     | "setSceneChangeDialogLoading"
   >;
   handleSceneChange: UseScenePersistenceResult["handleSceneChange"];
+  handleSetSceneName: UseScenePersistenceResult["handleSetSceneName"];
   cancelPendingSceneSave: UseScenePersistenceResult["cancelPendingSceneSave"];
 }) {
   const {
@@ -50,6 +52,7 @@ export function useEditorCollaboration(options: {
     uploadSceneToCloud,
     sceneChangeConfirm,
     handleSceneChange,
+    handleSetSceneName,
     cancelPendingSceneSave,
   } = options;
   const {
@@ -112,6 +115,15 @@ export function useEditorCollaboration(options: {
     () =>
       registerCanvasLifecycle({
         isCollaborationActive: () => isCanvasOwnedByRoom,
+        applySceneRename: (from, to) => {
+          if (!excalidrawAPI || getEditorStorageMode() !== "personal")
+            return false;
+          const current = excalidrawAPI.getAppState().name;
+          if (current === to) return true;
+          if (current !== from) return false;
+          handleSetSceneName(to);
+          return true;
+        },
         resetAfterWorkspaceDeletion: () =>
           clearCanvasForWorkspaceDeletion({
             excalidrawAPI: excalidrawAPI ?? null,
@@ -125,6 +137,7 @@ export function useEditorCollaboration(options: {
       cancelPendingSceneSave,
       clearSceneSession,
       excalidrawAPI,
+      handleSetSceneName,
       isCanvasOwnedByRoom,
       registerCanvasLifecycle,
       resumeDirtyTracking,

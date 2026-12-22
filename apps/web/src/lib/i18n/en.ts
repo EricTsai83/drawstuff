@@ -452,6 +452,8 @@ export const en = {
     "Public link is ready. Anyone with the link can view it; public content is not encrypted.",
   "publish.toast.unpublished": "This scene is now private.",
   "publish.toast.copied": "Public link copied.",
+  "publish.toast.copyFailed":
+    "This scene is public. Copy the link below manually.",
   "publish.toast.failed": "Unable to update publish status. Please try again.",
   "publish.toast.preparing": "Rendering the public version",
   "publish.toast.renderFailed":
