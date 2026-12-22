@@ -16,36 +16,30 @@ export async function importDataFromBackend(
   id: string,
   decryptionKey: string,
 ): Promise<ImportedDataState> {
-  try {
-    const client = getTrpcClient();
+  const client = getTrpcClient();
 
-    const result = await client.sharedScene.getCompressedBySharedSceneId.query({
-      sharedSceneId: id,
-    });
+  const result = await client.sharedScene.getCompressedBySharedSceneId.query({
+    sharedSceneId: id,
+  });
 
-    const compressed = result?.compressedData;
-    if (!compressed) {
-      return {};
-    }
-
-    const compressedBuffer = toUint8Array(compressed);
-
-    const { data: decodedBuffer } = await decompressData(
-      new Uint8Array(compressedBuffer),
-      { decryptionKey },
-    );
-
-    const parsed = decodePersistedScene(decodedBuffer);
-
-    return {
-      elements: parsed.elements,
-      appState: parsed.appState,
-    };
-  } catch (error: unknown) {
-    console.error("importFromBackend error", error);
-    console.error(error);
-    return {};
+  const compressed = result?.compressedData;
+  if (!compressed) {
+    throw new Error("Shared scene unavailable");
   }
+
+  const compressedBuffer = toUint8Array(compressed);
+
+  const { data: decodedBuffer } = await decompressData(
+    new Uint8Array(compressedBuffer),
+    { decryptionKey },
+  );
+
+  const parsed = decodePersistedScene(decodedBuffer);
+
+  return {
+    elements: parsed.elements,
+    appState: parsed.appState,
+  };
 }
 
 type CloudFileRecord = {

@@ -115,7 +115,7 @@ function readSceneBackdrop(svg: SVGSVGElement): SceneBackdrop | null {
 }
 
 const CONTROLS_MENU =
-  "border-border bg-background/95 absolute top-[calc(100%+0.5rem)] right-0 z-20 flex origin-top-right flex-col items-center gap-0.5 rounded-md border p-1 shadow-sm backdrop-blur transition-[opacity,transform] duration-150 ease-out will-change-transform motion-reduce:transition-none";
+  "app-thin-scrollbar border-border bg-background/95 absolute top-[calc(100%+0.5rem)] right-0 z-20 flex max-h-[calc(var(--app-dialog-max-height)-3rem)] origin-top-right flex-col items-center gap-0.5 overflow-y-auto overscroll-contain rounded-md border p-1 shadow-sm backdrop-blur transition-[opacity,transform] duration-150 ease-out will-change-transform motion-reduce:transition-none [&>*]:shrink-0";
 
 export function PublishedSceneViewer({
   source,

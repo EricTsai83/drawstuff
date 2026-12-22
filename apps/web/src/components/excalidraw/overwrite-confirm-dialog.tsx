@@ -1,4 +1,11 @@
 import { useEffect } from "react";
+import { toast } from "sonner";
+import { useSceneSession } from "@/hooks/scene-session-context";
+import { getEditorStorageMode } from "@/lib/editor-storage-mode";
+import {
+  captureSceneContent,
+  hasSceneContentChanged,
+} from "@/lib/scene-content";
 import {
   Dialog,
   DialogContent,
@@ -40,6 +47,7 @@ export function OverwriteConfirmDialog({
     onSceneNotFoundError,
   });
   const { t } = useAppI18n();
+  const { getCanvasGeneration } = useSceneSession();
 
   function handleDialogOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
@@ -48,83 +56,67 @@ export function OverwriteConfirmDialog({
     handleOpenChange(nextOpen);
   }
 
-  function handlePrimaryConfirm() {
-    // 清除 localStorage 中的當前場景 ID，讓場景視為完全新的場景
-    clearCurrentSceneId();
-    handleConfirm();
-  }
-
   // Listen for #json=... hash changes so we can prompt before overwriting the canvas
   useEffect(() => {
-    function onHashChange() {
-      const parsed = parseSharedSceneHash();
-      if (!parsed) return;
-
-      const id = parsed.id;
-      const privateKey = parsed.key;
-
+    let request = 0;
+    async function loadHash() {
+      const token = ++request;
+      const hash = window.location.hash;
+      const parsed = parseSharedSceneHash(hash);
       const current = getCurrentSceneSnapshot(excalidrawAPI);
-      const hasCurrentScene = !!current && current.elements.length > 0;
-
-      const proceedPromise = hasCurrentScene
-        ? openConfirmModal()
-        : Promise.resolve(true);
-
-      proceedPromise
-        .then(async (ok) => {
-          if (!ok) {
-            window.history.replaceState(
-              {},
-              document.title,
-              window.location.origin,
-            );
-            return;
-          }
-
-          try {
-            // 清除 localStorage 中的當前場景 ID，讓導入的場景視為完全新的場景
-            clearCurrentSceneId();
-
-            const localDataState = importFromLocalStorage();
-            const [scene, files] = await Promise.all([
-              loadScene(id, privateKey, localDataState),
-              importSharedSceneFilesBySharedSceneId(id, privateKey),
-            ]);
-
-            if (excalidrawAPI) {
-              excalidrawAPI.updateScene({
-                elements: scene.elements,
-                appState: {
-                  ...(scene.appState ?? {}),
-                },
-              });
-              const filesToAdd = Object.values(files);
-              if (filesToAdd.length > 0) {
-                excalidrawAPI.addFiles(filesToAdd);
-              }
-            }
-          } catch (e) {
-            console.error("透過 URL 載入場景失敗:", e);
-          } finally {
-            window.history.replaceState(
-              {},
-              "Excalidraw X Ericts",
-              window.location.origin,
-            );
-          }
-        })
-        .catch(() => {
+      if (
+        !parsed ||
+        !current ||
+        !excalidrawAPI ||
+        getEditorStorageMode() !== "personal"
+      )
+        return;
+      const generation = getCanvasGeneration();
+      const content = captureSceneContent(current);
+      const active = () =>
+        token === request &&
+        window.location.hash === hash &&
+        getEditorStorageMode() === "personal" &&
+        generation === getCanvasGeneration();
+      try {
+        if (current.elements.length && !(await openConfirmModal())) return;
+        if (!active()) return;
+        const [scene, files] = await Promise.all([
+          loadScene(parsed.id, parsed.key, importFromLocalStorage()),
+          importSharedSceneFilesBySharedSceneId(parsed.id, parsed.key),
+        ]);
+        if (!active()) return;
+        const latest = getCurrentSceneSnapshot(excalidrawAPI);
+        if (!latest || hasSceneContentChanged(latest, content)) {
+          toast.info(t("toast.scene.loadCancelledByEdit"));
+          return;
+        }
+        clearCurrentSceneId();
+        excalidrawAPI.updateScene({
+          elements: scene.elements,
+          appState: scene.appState ?? {},
+        });
+        const filesToAdd = Object.values(files);
+        if (filesToAdd.length > 0) excalidrawAPI.addFiles(filesToAdd);
+      } catch {
+        if (active()) toast.error(t("toast.scene.loadFailed"));
+      } finally {
+        if (token === request && window.location.hash === hash) {
           window.history.replaceState(
             {},
-            "Excalidraw X Ericts",
-            window.location.origin,
+            document.title,
+            window.location.pathname + window.location.search,
           );
-        });
+        }
+      }
     }
-
+    const onHashChange = () => void loadHash();
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, [excalidrawAPI, clearCurrentSceneId]);
+    return () => {
+      request++;
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, [excalidrawAPI, clearCurrentSceneId, getCanvasGeneration, t]);
 
   return (
     // Replacing the canvas is answered with a button; the explicit keep action
@@ -149,7 +141,7 @@ export function OverwriteConfirmDialog({
         <Button
           variant="destructive"
           aria-label={t("overwriteConfirm.modal.shareableLink.button")}
-          onClick={handlePrimaryConfirm}
+          onClick={handleConfirm}
         >
           {t("overwriteConfirm.modal.shareableLink.button")}
         </Button>

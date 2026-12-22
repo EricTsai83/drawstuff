@@ -4,27 +4,33 @@ export function useDebounce<T extends (...args: never[]) => void>(
   fn: T,
   delay: number,
 ) {
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const pending = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    run: () => void;
+  } | null>(null);
+
+  const cancel = useCallback(() => {
+    if (pending.current) clearTimeout(pending.current.timer);
+    pending.current = null;
+  }, []);
+
+  const flush = useCallback(() => {
+    const job = pending.current;
+    if (!job) return;
+    cancel();
+    job.run();
+  }, [cancel]);
 
   const debouncedFn = useCallback(
     (...args: Parameters<T>) => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-      timeoutRef.current = setTimeout(() => {
-        fn(...args);
-      }, delay);
+      cancel();
+      pending.current = {
+        timer: setTimeout(flush, delay),
+        run: () => fn(...args),
+      };
     },
-    [fn, delay],
+    [fn, delay, cancel, flush],
   );
 
-  // 提供 flush/cancel 能力（可選）
-  const cancel = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  }, []);
-
-  return [debouncedFn, cancel] as const;
+  return [debouncedFn, cancel, flush] as const;
 }

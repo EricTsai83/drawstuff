@@ -238,9 +238,10 @@ describe("collaboration asset transfer", () => {
     // The scheduled chain is bounded: four attempts and then no timer at all, so
     // an asset that never arrives is not polled for.
     for (let round = 0; round < 3; round += 1) await runRetry(bob);
-    await vi.waitFor(() => {
-      expect(backend.resolveCalls).toBe(4);
-    });
+    // The backend counts a lookup on entry. Let its result set the final
+    // backoff deadline before advancing the store's clock.
+    await drainAsync();
+    expect(backend.resolveCalls).toBe(4);
     expect(bob.assetTimers.pendingCount).toBe(0);
     expect(bob.host.files[FILE_A]).toBeUndefined();
 
@@ -818,6 +819,58 @@ describe("collaboration asset transfer", () => {
     bob.assetStore.destroy();
     await pending;
     expect(backend.resolveAborted).toBe(true);
+  });
+
+  it("times out an unanswered lookup and schedules a retry without leaving the room", async () => {
+    const bob = await harness.createAssetClient("client-bob", backend);
+    backend.hangResolve();
+    vi.useFakeTimers();
+    try {
+      const pending = bob.assetStore.request([FILE_A]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(backend.resolveAborted).toBe(true);
+      await pending;
+      expect(bob.assetTimers.pendingCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      bob.assetStore.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases transfer slots when response bodies stall and retries only those files", async () => {
+    const files = [..."abcde"].map((letter) => letter.repeat(40));
+    const alice = await harness.createAssetClient("client-alice", backend);
+    await alice.assetStore.publish(files.map((id) => imageFile(id)));
+    const stalled: AbortSignal[] = [];
+    const bob = await harness.createAssetClient("client-bob", backend, {
+      wrapFetch: (inner) => (input, init) => {
+        if (stalled.length >= 4) return inner(input, init);
+        // The headers arrived. The body never finishes, even on abort.
+        stalled.push(init!.signal!);
+        return Promise.resolve(new Response(new ReadableStream()));
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = bob.assetStore.request(files);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(stalled).toHaveLength(4);
+      expect(backend.fetchCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(stalled.every((signal) => signal.aborted)).toBe(true);
+      await pending;
+      expect(Object.keys(bob.host.files)).toEqual([files[4]]);
+      expect(bob.assetTimers.pendingCount).toBe(1);
+      bob.assetTimers.advance(60_000);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(Object.keys(bob.host.files).sort()).toEqual(files);
+      expect(backend.fetchCalls).toBe(5);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      bob.assetStore.destroy();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the whole transfer budget, not one per request", async () => {

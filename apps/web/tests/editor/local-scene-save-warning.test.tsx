@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { LocalSceneSaveWarning } from "@/components/excalidraw/local-scene-save-warning";
-import { setLocalSceneSaveFailed } from "@/data/local-scene-save-status";
+import { setLocalSceneSaveIssue } from "@/data/local-scene-save-status";
 import { saveToLocalStorage } from "@/lib/excalidraw";
 import { importFromLocalStorage } from "@/data/local-storage";
 
@@ -15,7 +15,7 @@ vi.mock("@/hooks/use-app-i18n", () => ({
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 it("keeps the warning through failed writes and clears it after a successful write", () => {
-  setLocalSceneSaveFailed(false);
+  setLocalSceneSaveIssue(null);
   const container = document.createElement("div");
   const root = createRoot(container);
   const blocked = vi
@@ -42,7 +42,7 @@ it("keeps the warning through failed writes and clears it after a successful wri
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
     act(() => root.unmount());
-    setLocalSceneSaveFailed(false);
+    setLocalSceneSaveIssue(null);
   }
 });
 
@@ -62,6 +62,6 @@ it("returns empty local data when the storage getter itself is blocked", () => {
     expect(saveToLocalStorage([], {}, {})).toBe(false);
   } finally {
     getter.mockRestore();
-    setLocalSceneSaveFailed(false);
+    setLocalSceneSaveIssue(null);
   }
 });

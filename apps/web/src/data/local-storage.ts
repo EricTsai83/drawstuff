@@ -28,6 +28,7 @@ const SCENE_SESSION_STORAGE_KEYS = [
 ] as const;
 
 const LOCAL_SCENE_STORAGE_KEYS = [
+  STORAGE_KEYS.LOCAL_DRAFT_ID,
   STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
   STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
   STORAGE_KEYS.LOCAL_STORAGE_FILES,
@@ -50,12 +51,23 @@ function getDefaultAppState(): Partial<AppState> {
 function clearAppStateForLocalStorage(
   appState: Partial<AppState>,
 ): Partial<AppState> {
-  const { theme, viewBackgroundColor, gridSize, name, scrollX, scrollY, zoom } =
-    appState;
+  const {
+    theme,
+    viewBackgroundColor,
+    gridSize,
+    gridStep,
+    gridModeEnabled,
+    name,
+    scrollX,
+    scrollY,
+    zoom,
+  } = appState;
   return {
     theme,
     viewBackgroundColor,
     gridSize,
+    gridStep,
+    gridModeEnabled,
     name,
     scrollX,
     scrollY,
@@ -148,18 +160,10 @@ export const getTotalStorageSize = () => {
   try {
     // 根據實際的 STORAGE_KEYS 配置計算
     const excalidrawKeys = [
-      STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS, // "excalidraw"
-      STORAGE_KEYS.LOCAL_STORAGE_APP_STATE, // "excalidraw-state"
-      STORAGE_KEYS.LOCAL_STORAGE_FILES, // "excalidraw-files"
-      STORAGE_KEYS.LOCAL_STORAGE_THEME, // "theme"
-      STORAGE_KEYS.VERSION_DATA_STATE, // "version-dataState"
-      STORAGE_KEYS.VERSION_FILES, // "version-files"
-      STORAGE_KEYS.LOCAL_STORAGE_LANGUAGE, // "i18nextLng"
-      STORAGE_KEYS.IDB_LIBRARY, // "excalidraw-library"
-      STORAGE_KEYS.CURRENT_SCENE_ID,
-      STORAGE_KEYS.CURRENT_SCENE_REVISION,
-      STORAGE_KEYS.CURRENT_SCENE_IS_DIRTY,
-      STORAGE_KEYS.CURRENT_SCENE_WORKSPACE_ID,
+      ...LOCAL_SCENE_STORAGE_KEYS,
+      STORAGE_KEYS.LOCAL_STORAGE_THEME,
+      STORAGE_KEYS.LOCAL_STORAGE_LANGUAGE,
+      STORAGE_KEYS.IDB_LIBRARY,
     ];
 
     let totalSize = 0;
@@ -181,6 +185,102 @@ export const getTotalStorageSize = () => {
 };
 
 // ====== Scene ID helpers (local-first) ======
+
+// Two unsigned tabs can have identical (absent) IDs and revisions. Track
+// the content version this tab loaded or wrote, including beforeunload.
+let canvasVersion: string | null | undefined;
+let draftId: string | null | undefined;
+export function rememberCanvasVersion(): void {
+  try {
+    canvasVersion = localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE);
+    draftId = localStorage.getItem(STORAGE_KEYS.LOCAL_DRAFT_ID);
+  } catch {
+    canvasVersion = undefined;
+    draftId = undefined;
+  }
+}
+
+function matchesCanvasVersion(): boolean {
+  try {
+    return (
+      canvasVersion === undefined ||
+      (localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE) ===
+        canvasVersion &&
+        localStorage.getItem(STORAGE_KEYS.LOCAL_DRAFT_ID) === draftId)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Only a complete commit for this unbound draft can be adopted. Storage
+ * events can be delayed, so always read the current values, never event.newValue. */
+export function readChangedLocalDraft() {
+  try {
+    const version = localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE);
+    if (
+      !version ||
+      version === canvasVersion ||
+      draftId === undefined ||
+      localStorage.getItem(STORAGE_KEYS.LOCAL_DRAFT_ID) !== draftId ||
+      localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_ID) !== null ||
+      localStorage.getItem(STORAGE_KEYS.CURRENT_SCENE_REVISION) !== null ||
+      localStorage.getItem(STORAGE_KEYS.VERSION_FILES) !== version
+    )
+      return null;
+
+    const elements = JSON.parse(
+      localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS) ?? "null",
+    ) as OrderedExcalidrawElement[] | null;
+    const appState = JSON.parse(
+      localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE) ?? "null",
+    ) as Partial<AppState> | null;
+    const files = JSON.parse(
+      localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_FILES) ?? "null",
+    ) as BinaryFiles | null;
+    if (
+      !Array.isArray(elements) ||
+      !elements.every(
+        (el) =>
+          typeof el.id === "string" &&
+          typeof el.type === "string" &&
+          Number.isFinite(el.version) &&
+          Number.isFinite(el.versionNonce),
+      ) ||
+      !appState ||
+      typeof appState !== "object" ||
+      Array.isArray(appState) ||
+      !files ||
+      typeof files !== "object" ||
+      Array.isArray(files) ||
+      !Object.entries(files).every(
+        ([id, file]) => file.id === id && typeof file.dataURL === "string",
+      ) ||
+      localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE) !== version
+    )
+      return null;
+    return { version, elements, appState, files };
+  } catch {
+    // Blocked storage or a malformed cache must never clear the live editor.
+    return null;
+  }
+}
+
+export function adoptLocalDraftVersion(version: string) {
+  canvasVersion = version;
+}
+
+/** The personal cache is shared across tabs, but each open editor has its own identity. */
+export function matchesStoredScene(scene: {
+  id: string | undefined;
+  revision: number | undefined;
+}): boolean {
+  return (
+    scene.id === loadCurrentSceneIdFromStorage() &&
+    scene.revision === loadCurrentSceneRevisionFromStorage() &&
+    matchesCanvasVersion()
+  );
+}
 
 export function loadCurrentSceneIdFromStorage(): string | undefined {
   if (!canUseLocalStorage()) return undefined;
@@ -220,6 +320,11 @@ export function clearCurrentSceneSessionFromStorage(): void {
     for (const key of SCENE_SESSION_STORAGE_KEYS) {
       localStorage.removeItem(key);
     }
+    // A new drawing or accepted shared link is a separate draft, even when
+    // neither tab has a cloud scene ID. Existing installations start at null.
+    const nextDraftId = crypto.randomUUID();
+    localStorage.setItem(STORAGE_KEYS.LOCAL_DRAFT_ID, nextDraftId);
+    draftId = nextDraftId;
   } catch (error: unknown) {
     console.error(error);
   }
@@ -244,6 +349,7 @@ export function clearLocalSceneStorage(): void {
     for (const key of LOCAL_SCENE_STORAGE_KEYS) {
       localStorage.removeItem(key);
     }
+    rememberCanvasVersion();
   } catch (error: unknown) {
     console.error(error);
   }
@@ -266,6 +372,7 @@ export function clearLocalSceneContent(): void {
     ]) {
       localStorage.removeItem(key);
     }
+    rememberCanvasVersion();
   } catch (error: unknown) {
     console.error(error);
   }

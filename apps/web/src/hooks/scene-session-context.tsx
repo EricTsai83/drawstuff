@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  matchesStoredScene,
   loadCurrentSceneIdFromStorage,
   saveCurrentSceneIdToStorage,
   clearCurrentSceneSessionFromStorage,
@@ -243,9 +244,9 @@ export function SceneSessionProvider({
         workspaceId: loadCurrentSceneWorkspaceIdFromStorage(),
       };
       const dirty = loadCurrentSceneDirtyFromStorage();
-      setCurrentSceneId(loadCurrentSceneIdFromStorage());
-      setCurrentWorkspaceId(loadCurrentSceneWorkspaceIdFromStorage());
-      setLastSyncedRevision(loadCurrentSceneRevisionFromStorage());
+      setCurrentSceneId(identityRef.current.id);
+      setCurrentWorkspaceId(identityRef.current.workspaceId);
+      setLastSyncedRevision(identityRef.current.revision);
       setIsDirty(dirty);
       isDirtyRef.current = dirty;
     } catch {
@@ -270,7 +271,8 @@ export function SceneSessionProvider({
     isDirtyRef.current = true;
     setIsDirty(true);
     try {
-      saveCurrentSceneDirtyToStorage(true);
+      if (matchesStoredScene(identityRef.current))
+        saveCurrentSceneDirtyToStorage(true);
     } catch {
       // ignore storage errors
     }
@@ -281,15 +283,18 @@ export function SceneSessionProvider({
     isDirtyRef.current = false;
     setIsDirty(false);
     try {
-      saveCurrentSceneDirtyToStorage(false);
+      if (matchesStoredScene(identityRef.current))
+        saveCurrentSceneDirtyToStorage(false);
     } catch {
       // ignore storage errors
     }
   }, []);
 
   const updateLastSyncedRevision = useCallback((revision: number) => {
+    const persist = matchesStoredScene(identityRef.current);
     identityRef.current.revision = revision;
     setLastSyncedRevision(revision);
+    if (!persist) return;
     try {
       saveCurrentSceneRevisionToStorage(revision);
     } catch {
@@ -298,8 +303,10 @@ export function SceneSessionProvider({
   }, []);
 
   const updateCurrentWorkspaceId = useCallback((workspaceId: string) => {
+    const persist = matchesStoredScene(identityRef.current);
     identityRef.current.workspaceId = workspaceId;
     setCurrentWorkspaceId(workspaceId);
+    if (!persist) return;
     try {
       saveCurrentSceneWorkspaceIdToStorage(workspaceId);
     } catch {

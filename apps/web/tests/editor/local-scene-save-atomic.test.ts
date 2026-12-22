@@ -64,6 +64,45 @@ describe("saveToLocalStorage", () => {
     );
   });
 
+  it("rolls back the drawing and its version together if a version write fails", () => {
+    failWritesTo(STORAGE_KEYS.VERSION_FILES);
+    expect(saveToLocalStorage(elements, {}, files)).toBe(false);
+    expect(localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE)).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS)).toBe(
+      "old-elements",
+    );
+    expect(localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_FILES)).toBe(
+      "old-files",
+    );
+  });
+
+  it("advances the version on rapid content edits but not viewport changes", () => {
+    vi.spyOn(Date, "now").mockReturnValue(100);
+    const version = () => localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE);
+    expect(saveToLocalStorage(elements, {}, files)).toBe(true);
+    expect(version()).toBe("100");
+    expect(saveToLocalStorage(elements, { scrollX: 100 }, files)).toBe(true);
+    expect(version()).toBe("100");
+    expect(saveToLocalStorage(elements, { name: "Renamed" }, files)).toBe(true);
+    expect(version()).toBe("101");
+    expect(
+      saveToLocalStorage(
+        elements,
+        { name: "Renamed", viewBackgroundColor: "#111111" },
+        files,
+      ),
+    ).toBe(true);
+    expect(version()).toBe("102");
+    expect(
+      saveToLocalStorage(
+        [{ id: "new" } as OrderedExcalidrawElement],
+        {},
+        files,
+      ),
+    ).toBe(true);
+    expect(version()).toBe("103");
+  });
+
   it("restores within the original space when keys trade sizes", () => {
     // Total-capacity storage: new elements shrink, new app state grows, and
     // the files write then overflows. Restoring elements before app state
