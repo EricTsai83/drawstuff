@@ -202,3 +202,38 @@ jobs:
           path: |
             apps/web/playwright-report
             apps/web/test-results/playwright
+
+  collaboration-e2e:
+    name: Two-account collaboration
+    # Always cover changes on either side of the web / Worker boundary.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup
+
+      # Hosted Ubuntu includes PostgreSQL. initdb requires a non-root user.
+      - name: Prepare Chromium and PostgreSQL
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          pnpm --filter @drawstuff/web exec playwright install --with-deps --only-shell chromium
+
+      # Exercise expiry and account retirement without changing a browser's clock.
+      - name: Test invitation lifecycle in Durable Objects
+        run: pnpm --filter @drawstuff/collaboration-do exec vitest run tests/authority-entry.test.ts tests/authority-foundation.test.ts
+
+      - name: Test isolated invitation and collaboration
+        run: pnpm test:e2e:collab
+
+      - name: Upload collaboration failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collaboration-playwright-artifacts
+          path: apps/web/test-results/collaboration
+          retention-days: 3

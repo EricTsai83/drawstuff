@@ -121,11 +121,34 @@ only the server-safe collaboration entries. See the
 | `pnpm check:affected`                           | Lint, typecheck, and test only packages changed vs `main` |
 | `pnpm --filter @drawstuff/web test:changed`     | Run only web tests that import files changed vs `main`    |
 | `pnpm test:e2e`                                 | Run Playwright tests                                      |
+| `pnpm test:e2e:collab`                          | Test invitations and live editing with two local accounts |
 | `pnpm db:push`                                  | Push the Drizzle schema to the configured database        |
 | `pnpm admin:bootstrap --email user@example.com` | Provision the first operator                              |
 
 Cloudflare commands such as `pnpm cf:preflight`, `pnpm cf:deploy`, and `pnpm cf:smoke` are described
 in the [Worker README](./apps/collaboration-do/README.md).
+
+## Two-account collaboration test
+
+Run `pnpm test:e2e:collab` from the workspace root as a non-root user. It needs
+PostgreSQL server tools (`initdb`, `postgres`, `pg_ctl`), OpenSSL 3, and Chromium.
+Install the browser with `pnpm --filter @drawstuff/web exec playwright install --only-shell chromium`.
+The runner finds PostgreSQL in `PG_BIN`, then `.local/postgres/bin`, then
+`pg_config --bindir`. Leave loopback ports 3108 and 65431 free.
+
+The runner creates a temporary PostgreSQL cluster from the Drizzle schema, starts
+the Worker with ephemeral Durable Objects, and builds the web app. Two Chromium
+contexts use separate verified accounts. Better Auth starts Google sign-in.
+Playwright intercepts the navigation to Google and returns a test session to
+the same tab. No Google credentials or production services are needed.
+
+Every PR and push to main checks membership, permission changes, drawing sync
+after a dropped connection, and revocation and removal. The same CI job checks
+seven-day expiry and account deletion directly in Durable Objects. Failure traces and
+screenshots are under `apps/web/test-results/collaboration`. The runner disposes
+of the database, Worker and temporary certificate on exit. The suite exercises
+the degraded rate limiter with no live Redis. Google consent and token exchange,
+external storage and production deployment still require separate checks.
 
 ## Operations
 

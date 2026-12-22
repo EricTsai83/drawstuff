@@ -2,12 +2,16 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
+      "ignoreBinaries": ["pg_config"],
       "ignore": [
         ".agents/**"
       ]
     },
     "apps/web": {
+      "ignoreBinaries": ["pg_config", "openssl"],
       "entry": [
+        "playwright.collab.config.ts",
+        "tests/collaboration-e2e/*.spec.ts",
         "vitest.adapters.config.ts",
         "tests/postgres/*.integration.ts"
       ]
@@ -18,6 +22,7 @@
         "vitest.config.ts",
         "vitest.p0.config.ts",
         "tests/p0/worker.ts",
+        "tests/support/browser-worker.ts",
         "tests/support/product-worker.ts"
       ],
       "project": [
