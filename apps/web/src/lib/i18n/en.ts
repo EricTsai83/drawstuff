@@ -146,8 +146,7 @@ export const en = {
     "Sign in to create or join a collaboration room.",
   "collaboration.authChecking": "Checking sign-in status",
   "collaboration.createDescription": "Start a room from this canvas.",
-  "collaboration.shareDescription":
-    "Share the link and choose who can open the room.",
+  "collaboration.shareDescription": "Invite people and manage room access.",
   "collaboration.status.idle": "Collaborate",
   "collaboration.status.preparing": "Preparing canvas",
   "collaboration.status.joining": "Joining",
@@ -172,14 +171,11 @@ export const en = {
   "collaboration.action.start": "Start collaboration",
   "collaboration.create.noPersonalCopy": "Saved in the room, not in My scenes.",
   "collaboration.create.protection":
-    "Like your scenes, the room is protected by sign-in: only people you invite, or anyone with the link if you allow it, can open it.",
+    "Rooms are protected by sign-in. Invite people by email or create a 7-day link.",
   "collaboration.create.sourceCopy": "Your original scene isn't changed.",
   "collaboration.role.owner": "Owner",
   "collaboration.role.editor": "Can edit",
   "collaboration.role.viewer": "View only",
-  "collaboration.linkRole.none": "Invited people only",
-  "collaboration.linkRole.viewer": "Anyone with the link can view",
-  "collaboration.linkRole.editor": "Anyone with the link can edit",
   "collaboration.dialogStatus.idle": "Not connected",
   "collaboration.dialogStatus.preparing": "Preparing canvas",
   "collaboration.dialogStatus.joining": "Joining",
@@ -236,7 +232,29 @@ export const en = {
   "collaboration.person.actions": "Actions for {name}",
   "collaboration.person.removeInvite": "Remove invitation",
   "collaboration.link.label": "Invite link",
-  "collaboration.linkPermission": "Who can join with the link",
+  "collaboration.link.room": "Link for existing members",
+  "collaboration.link.expires":
+    "New members get “{role}” access. This link expires {date}. Existing members keep their roles.",
+  "collaboration.link.hint":
+    "Anyone signed in can join for 7 days. Members keep access after the link expires.",
+  "collaboration.link.legacy":
+    "The old room link is open. Creating or revoking a link ends access for anyone relying on the old link.",
+  "collaboration.link.migrateTitle": "Switch to invitation links?",
+  "collaboration.link.revokeTitle": "Revoke this link?",
+  "collaboration.link.regenerateTitle": "Generate a replacement link?",
+  "collaboration.link.regenerateHint":
+    "The current link will stop working immediately. Existing members keep their roles. People you removed can rejoin if they get the new link.",
+  "collaboration.link.replaceHint":
+    "The current link will stop working immediately. Existing members keep their roles.",
+  "collaboration.link.closeLegacy":
+    "Anyone relying on the old link will lose access immediately. This cannot be undone.",
+  "collaboration.link.updating":
+    "Invitation links are temporarily unavailable. Try again shortly.",
+  "collaboration.link.create": "Create link",
+  "collaboration.link.regenerate": "Regenerate link",
+  "collaboration.link.revoke": "Revoke link",
+  "collaboration.linkPermission": "Role for new link",
+  "collaboration.person.removeMember": "Remove member",
   "collaboration.allowlist.notJoined": "Not joined yet",
   "collaboration.members.first": "First page",
   "collaboration.members.next": "Next page",

@@ -23,6 +23,7 @@
     "test:assets:remote": "node --env-file-if-exists=.env --conditions=react-server --import tsx scripts/test-remote-assets.mjs",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
+    "test:e2e:collab": "node --import tsx scripts/test-collaboration-browser.mjs",
     "typecheck": "tsc --noEmit",
     "collaboration:wake-retirements": "node scripts/wake-completed-retirements.mjs",
     "plan21:wipe": "node --import tsx scripts/plan21-wipe.ts"

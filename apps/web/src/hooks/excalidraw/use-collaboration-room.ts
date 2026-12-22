@@ -273,7 +273,16 @@ export function useCollaborationRoom(options: {
       identity: (input: { roomId: string }) =>
         utilsRef.current.client.collaborationAuthority.identity.mutate(input),
     };
+    let refreshPeople: ReturnType<typeof setTimeout> | undefined;
     const controller = createCollaborationRoomController({
+      onRoomPeersChange: () => {
+        // Coalesce bursts of arrivals. Inactive panels are only marked stale.
+        if (refreshPeople !== undefined) return;
+        refreshPeople = setTimeout(() => {
+          refreshPeople = undefined;
+          void utilsRef.current.collaborationRoom.get.invalidate({ roomId });
+        }, 500);
+      },
       excalidrawApi: excalidrawAPI,
       roomId: parsedRoomId.data,
       backend: {
@@ -330,7 +339,10 @@ export function useCollaborationRoom(options: {
       },
     });
     void controller.start();
-    return controller.stop;
+    return () => {
+      clearTimeout(refreshPeople);
+      controller.stop();
+    };
   }, [
     excalidrawAPI,
     roomId,

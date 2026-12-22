@@ -31,14 +31,18 @@ asset records, storage fences and list projections; projections never authorize.
   stable list cursors, management outcomes, and subject-scoped retirement commands. Proofs grant
   identity, not a caller-selected role. HMAC signing (`signIdentityProof`) stays in the
   server-only `room-token` module.
-- `RoomAuthority` owns SQLite room state (`initializing`, `ready`, `ended`), owner, general access
+- `RoomAuthority` owns SQLite room state (`initializing`, `ready`, `ended`), owner, a seven-day invite code, legacy general access
   (`linkRole` `none`/`viewer`/`editor`), the invitation list (normalized email + `editor`/`viewer`),
   opened records, retirement decisions, authorization revision, storage epoch, immutable operation
   metadata, and initialization progress. Opened records hold only subject, email, lifecycle version
   and `last_joined_at`; they never store a role.
+- The web client redeems an invite before reading initial metadata, reuses that read for the
+  first connection and reads again on reconnect. While the owner has the sharing panel open,
+  peer changes trigger a roster refresh (coalesced over 500 ms). A 60-second refresh also
+  covers changes that produce no peer event, such as offline invitations.
 - The role is computed on every check: ended or denied → none; initializing → owner only; owner →
   `owner`; invited email → the higher of the invitation role and general access; otherwise general
-  access. Commands are `create`, `join`, `set-link-role`, `set-label`, `allow-email`, `remove-email`,
+  access. Commands are `create`, `join`, `set-invite-link`, `set-link-role`, `set-label`, `allow-email`, `remove-email`,
   `complete-initialization`, `cancel-initialization`, `end-room` and `leave`; the full contract is
   in the [authority contract](./collaboration-authority.md). Only changes that can shrink access
   advance the storage epoch (fence): narrowing general access, downgrading an editor invitation,
@@ -250,14 +254,19 @@ a link while a result is unknown or pending.
   local attempt; Room's initialization deadline cleans up stranded metadata/objects.
 - `findForScene` checks source ownership and returns an existing initializing/ready room for that
   scene, which is opened directly; the active-scene unique constraint bounds concurrent creation.
+- The owner can issue one reusable `?collab-room=<id>#invite=<uuid>` link per room. The signed-in
+  client redeems the fragment with `join` before reading state. Room registers the account and
+  atomically grants its verified email the link role if it has no existing access. Removing a
+  member also blocks that address for the current code. Rotation, expiry and revocation leave
+  existing grants intact. Plain room URLs still work for members.
 - Joining reads Room state (`get-state`, ready only) before preparing the canvas, then obtains an
-  identity proof. The invite link is `?collab-room=<id>`; old `#collab-key` fragments are ignored and
+  identity proof. Old `#collab-key` fragments are ignored and
   stripped. A Room refusal ends in `failed` with reason `no-access` ("你沒有這個房間的存取權" /
   "回到我的畫布"); the socket ACK decides the live editor/viewer role.
 
 ## Management, list and Lifecycle
 
-The share dialog shows the invite link and general access selector (owner can change it); the owner
+The owner creates, regenerates or revokes invitation links in the share dialog and
 manages the invitation list (role change, remove, joined hint) and can end the room, others can
 leave. Each management call retains one immutable pending operation with a retry entry. The room
 list has two sections (see [projections](#storage-and-projection-adapters)); link-section rows have

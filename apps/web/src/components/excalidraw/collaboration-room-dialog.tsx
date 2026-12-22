@@ -60,15 +60,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Ellipsis,
-  Eye,
-  LockKeyhole,
-  LogOut,
-  Pencil,
-  Power,
-  type LucideIcon,
-} from "lucide-react";
+import { Ellipsis, LogOut, Pencil, Power } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isTerminalCollaborationFailure } from "@/lib/collab/room-state-reducer";
 import {
@@ -98,17 +90,8 @@ import {
  *
  * Everything shown here is a reflection of a server decision — the owner-only
  * actions are enforced by the API, and the read-only badge mirrors the role the
- * relay granted. Anonymous access is not offered anywhere: general access only
- * ever widens access for signed-in Drawstuff users (docs/architecture/collaboration-authority.md).
+ * relay granted. Only the owner receives the active invitation code.
  */
-
-type LinkRole = "none" | "viewer" | "editor";
-
-const LINK_ROLE_LABEL_KEY: Record<LinkRole, AppTranslationKey> = {
-  none: "collaboration.linkRole.none",
-  viewer: "collaboration.linkRole.viewer",
-  editor: "collaboration.linkRole.editor",
-};
 
 const ROLE_LABEL_KEY: Record<RoomRole, AppTranslationKey> = {
   owner: "collaboration.role.owner",
@@ -130,18 +113,11 @@ const STATUS_LABEL_KEY: Record<CollaborationRoomStatus, AppTranslationKey> = {
   cancelled: "collaboration.dialogStatus.cancelled",
 };
 
-// Base UI's SelectValue shows the raw value unless the root knows each label.
-const LINK_ROLE_ITEMS: LinkRole[] = ["none", "viewer", "editor"];
-const LINK_ROLE_ICON: Record<LinkRole, LucideIcon> = {
-  none: LockKeyhole,
-  viewer: Eye,
-  editor: Pencil,
-};
 const INVITE_ROLES = ["viewer", "editor"] as const;
 /** How long a management change may wait for Room to cut off affected sessions. */
 const MANAGEMENT_SETTLE_MS = 5_000;
 
-type ConfirmAction = "end-room" | "leave";
+type ConfirmAction = "end-room" | "leave" | "revoke" | "regenerate" | "migrate";
 /** What each irreversible footer action does, said before it happens. */
 const CONFIRM_COPY: Record<
   ConfirmAction,
@@ -151,6 +127,21 @@ const CONFIRM_COPY: Record<
     confirm: AppTranslationKey;
   }
 > = {
+  migrate: {
+    title: "collaboration.link.migrateTitle",
+    description: "collaboration.link.legacy",
+    confirm: "collaboration.link.create",
+  },
+  revoke: {
+    title: "collaboration.link.revokeTitle",
+    description: "collaboration.link.replaceHint",
+    confirm: "collaboration.link.revoke",
+  },
+  regenerate: {
+    title: "collaboration.link.regenerateTitle",
+    description: "collaboration.link.regenerateHint",
+    confirm: "collaboration.link.regenerate",
+  },
   "end-room": {
     title: "collaboration.rooms.endTitle",
     description: "collaboration.rooms.endDescription",
@@ -260,34 +251,71 @@ export function CollaborationRoomDialog({
             title: "collaboration.noAccess.title",
             description: "collaboration.noAccess.description",
           };
-  // Page cursors belong to the room they were issued for. Keying them by room
-  // (instead of resetting in an effect) means a room switch never sends the
-  // previous room's cursor, not even for the first render.
+  // Page cursors and previous page data belong to one account in one room.
   const [pageCursors, setPageCursors] = useState<{
     roomId?: string | null;
+    viewerId?: string | null;
     members?: string;
     emails?: string;
   }>({});
-  const roomCursors = pageCursors.roomId === roomId ? pageCursors : {};
+  const roomCursors =
+    pageCursors.roomId === roomId && pageCursors.viewerId === authIdentity
+      ? pageCursors
+      : {};
   const memberCursor = roomCursors.members;
   const emailCursor = roomCursors.emails;
   const setRoomCursor =
     (key: "members" | "emails") => (cursor: string | undefined) =>
-      setPageCursors((prev) => ({
-        ...(prev.roomId === roomId ? prev : {}),
+      setPageCursors({
+        ...roomCursors,
         roomId,
+        viewerId: authIdentity,
         [key]: cursor,
-      }));
+      });
   const roomQuery = api.collaborationRoom.get.useQuery(
-    { roomId: roomId ?? "", cursor: memberCursor, emailCursor },
-    // Fetched from entering the room, not from opening the dialog: the link
-    // access control and People appear with the dialog instead of growing it.
     {
+      roomId: roomId ?? "",
+      viewerId: authIdentity ?? undefined,
+      cursor: memberCursor,
+      emailCursor,
+    },
+    {
+      // The initial join may still be redeeming an invitation.
       enabled:
-        !isAuthenticationPending && isAuthenticated && !!roomId && !terminal,
+        open &&
+        !isAuthenticationPending &&
+        isAuthenticated &&
+        !!roomId &&
+        !terminal &&
+        status !== "idle" &&
+        status !== "joining",
+      // The socket invalidates this query on roster changes. Periodically
+      // reconcile edits from another owner tab and joins without a socket.
+      staleTime: 0,
+      gcTime: 0,
+      meta: { viewerId: authIdentity },
+      // Previous data can cross query keys. Never carry an owner's invitation
+      // into another account or room while its first request is pending.
+      placeholderData: (previous, query) =>
+        authIdentity &&
+        previous?.roomId === roomId &&
+        query?.meta?.viewerId === authIdentity
+          ? previous
+          : undefined,
+      refetchInterval: (query) => {
+        const data = query.state.data;
+        if (!open || data?.role !== "owner") return false;
+        const remaining = data.inviteLink
+          ? data.inviteLink.expiresAt - Date.now()
+          : Infinity;
+        return remaining > 0 ? Math.min(remaining + 100, 60_000) : 60_000;
+      },
     },
   );
-  const room = roomQuery.data ?? null;
+  const room =
+    isAuthenticated && !isAuthenticationPending && !roomQuery.isError
+      ? (roomQuery.data ?? null)
+      : null;
   const isOwner = room?.role === "owner";
   const roomLabel = room?.label ?? null;
   useEffect(
@@ -491,8 +519,7 @@ export function CollaborationRoomDialog({
   };
   const managementEpoch = useRef(0);
   const [managementPending, setManagementPending] = useState(false);
-  /** The general access being applied, shown until Room's answer arrives. */
-  const [requestedLinkRole, setRequestedLinkRole] = useState<LinkRole | null>(
+  const [nextLinkRole, setNextLinkRole] = useState<"viewer" | "editor" | null>(
     null,
   );
   /** A retained intent whose outcome is unknown; shown with its retry. */
@@ -511,7 +538,7 @@ export function CollaborationRoomDialog({
     // A finished exit changes the room, so its own cleanup is skipped by the
     // epoch check; clear exit-scoped state here or it outlives the room.
     setExitPending(false);
-    setRequestedLinkRole(null);
+    setNextLinkRole(null);
   }, [roomId, isAuthenticated, authIdentity]);
   type Mutation = Exclude<
     AuthorityRequest,
@@ -526,7 +553,6 @@ export function CollaborationRoomDialog({
     });
     if (managementIntent.current && managementIntent.current.key !== key) {
       toast.warning(t("collaboration.toast.retryPrevious"));
-      setRequestedLinkRole(null);
       return;
     }
     managementIntent.current ??= {
@@ -572,6 +598,7 @@ export function CollaborationRoomDialog({
       }
       if (epoch !== managementEpoch.current) return;
       const confirmed = managementIntent.current.request;
+      if (confirmed.action === "set-invite-link") setNextLinkRole(null);
       managementIntent.current = null;
       // Only the confirmed invitation clears the field, and only while it
       // still holds that address — however the confirmation arrived.
@@ -612,7 +639,6 @@ export function CollaborationRoomDialog({
       if (epoch === managementEpoch.current) {
         setManagementPending(false);
         setExitPending(false);
-        setRequestedLinkRole(null);
       }
     }
   };
@@ -658,7 +684,10 @@ export function CollaborationRoomDialog({
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(
     null,
   );
-  useEffect(() => setConfirmAction(null), [roomId, open]);
+  useEffect(
+    () => setConfirmAction(null),
+    [roomId, open, authIdentity, room?.inviteLink?.token, room?.linkRole],
+  );
   // The invitation list decides access (docs/architecture/collaboration-authority.md); people who opened the room
   // through general access are shown after it, read-only.
   const people = useMemo((): Person[] => {
@@ -680,10 +709,16 @@ export function CollaborationRoomDialog({
     ];
   }, [room, isOwner]);
 
+  const inviteLink = isOwner ? room?.inviteLink : undefined;
+  const linkRole = nextLinkRole ?? inviteLink?.role ?? "viewer";
   const roomUrl = useMemo(() => {
     if (!roomId || typeof window === "undefined") return "";
-    return buildRoomInviteUrl({ currentUrl: window.location.href, roomId });
-  }, [roomId]);
+    return buildRoomInviteUrl({
+      currentUrl: window.location.href,
+      roomId,
+      inviteToken: inviteLink?.token,
+    });
+  }, [roomId, inviteLink?.token]);
 
   const showsError = !!errorMessage && !terminal;
   // Connected is the expected state and says nothing; only a session that is
@@ -940,40 +975,119 @@ export function CollaborationRoomDialog({
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="collab-room-link">
-                {t("collaboration.link.label")}
-              </Label>
-              <div className={COPY_LINK_ROW_CLASS_NAME}>
-                <Input id="collab-room-link" value={roomUrl} readOnly />
-                <CopyButton textToCopy={roomUrl} />
+            {roomQuery.isError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2"
+              >
+                {t("collaboration.rooms.loadFailed")}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void roomQuery.refetch()}
+                >
+                  {t("buttons.retry")}
+                </Button>
               </div>
-              {/* Who the link admits, set right where the link is. */}
-              {isOwner && room && (
-                <LinkAccessSelect
-                  value={
-                    managementPending
-                      ? (requestedLinkRole ?? room.linkRole)
-                      : room.linkRole
-                  }
-                  disabled={managementPending}
-                  onChange={(linkRole) => {
-                    if (managementPending) return;
-                    setRequestedLinkRole(linkRole);
-                    void manage({
-                      ...command(roomId),
-                      action: "set-link-role",
-                      linkRole,
-                    });
-                  }}
-                />
-              )}
-            </div>
+            )}
+            {roomQuery.isLoading && (
+              <Spinner aria-label={t("collaboration.rooms.loading")} />
+            )}
+            {room && (
+              <section
+                className="flex flex-col gap-2"
+                aria-labelledby="collab-link-heading"
+              >
+                <h3 id="collab-link-heading" className="text-sm font-medium">
+                  {t(
+                    isOwner
+                      ? "collaboration.link.label"
+                      : "collaboration.link.room",
+                  )}
+                </h3>
+                {(!isOwner || inviteLink) && (
+                  <div className={COPY_LINK_ROW_CLASS_NAME}>
+                    <Input
+                      id="collab-room-link"
+                      aria-labelledby="collab-link-heading"
+                      value={roomUrl}
+                      readOnly
+                    />
+                    <CopyButton key={roomUrl} textToCopy={roomUrl} />
+                  </div>
+                )}
+                {isOwner && room.inviteLink === undefined && (
+                  <p role="status" className="text-muted-foreground text-xs">
+                    {t("collaboration.link.updating")}
+                  </p>
+                )}
+                {isOwner && room.inviteLink !== undefined && (
+                  <>
+                    <p className="text-muted-foreground text-xs">
+                      {inviteLink
+                        ? t("collaboration.link.expires", {
+                            role: t(ROLE_LABEL_KEY[inviteLink.role]),
+                            date: new Date(
+                              inviteLink.expiresAt,
+                            ).toLocaleString(),
+                          })
+                        : t(
+                            room.linkRole === "none"
+                              ? "collaboration.link.hint"
+                              : "collaboration.link.legacy",
+                          )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <RoleSelect
+                        size="sm"
+                        label={t("collaboration.linkPermission")}
+                        value={linkRole}
+                        disabled={managementPending}
+                        onChange={setNextLinkRole}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={managementPending}
+                        onClick={() => {
+                          if (inviteLink) setConfirmAction("regenerate");
+                          else if (room.linkRole !== "none")
+                            setConfirmAction("migrate");
+                          else
+                            void manage({
+                              ...command(roomId),
+                              action: "set-invite-link",
+                              linkRole,
+                            });
+                        }}
+                      >
+                        {t(
+                          inviteLink
+                            ? "collaboration.link.regenerate"
+                            : "collaboration.link.create",
+                        )}
+                      </Button>
+                      {(!!inviteLink || room.linkRole !== "none") && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={managementPending}
+                          onClick={() => setConfirmAction("revoke")}
+                        >
+                          {t("collaboration.link.revoke")}
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
 
             {room && isOwner && (
               <section
                 className="border-border flex flex-col gap-3 border-t pt-4"
                 aria-labelledby="collab-people-heading"
+                aria-busy={roomQuery.isPlaceholderData}
               >
                 <h3 id="collab-people-heading" className="text-sm font-medium">
                   {t("collaboration.people")}
@@ -1100,7 +1214,11 @@ export function CollaborationRoomDialog({
                                 })
                               }
                             >
-                              {t("collaboration.person.removeInvite")}
+                              {t(
+                                person.invite.lastJoinedAt === null
+                                  ? "collaboration.person.removeInvite"
+                                  : "collaboration.person.removeMember",
+                              )}
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -1156,6 +1274,7 @@ export function CollaborationRoomDialog({
                         <Button
                           variant="outline"
                           size="sm"
+                          disabled={roomQuery.isPlaceholderData}
                           onClick={() => page.set(undefined)}
                         >
                           {t("collaboration.members.first")}
@@ -1164,6 +1283,7 @@ export function CollaborationRoomDialog({
                           <Button
                             variant="outline"
                             size="sm"
+                            disabled={roomQuery.isPlaceholderData}
                             onClick={() => page.set(page.next!)}
                           >
                             {t("collaboration.members.next")}
@@ -1186,35 +1306,37 @@ export function CollaborationRoomDialog({
             )}
 
             {/* Room-wide actions, each a confirmed step of its own. */}
-            <section
-              className="border-border flex flex-col gap-3 border-t pt-4"
-              aria-labelledby="collab-manage-heading"
-            >
-              <h3 id="collab-manage-heading" className="text-sm font-medium">
-                {t("collaboration.manage")}
-              </h3>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                {isOwner ? (
-                  <Button
-                    variant="destructive"
-                    disabled={managementPending}
-                    onClick={() => setConfirmAction("end-room")}
-                  >
-                    <Power data-icon="inline-start" aria-hidden="true" />
-                    {t("collaboration.action.end")}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="destructive"
-                    disabled={managementPending}
-                    onClick={() => setConfirmAction("leave")}
-                  >
-                    <LogOut data-icon="inline-start" aria-hidden="true" />
-                    {t("collaboration.action.leave")}
-                  </Button>
-                )}
-              </div>
-            </section>
+            {room && (
+              <section
+                className="border-border flex flex-col gap-3 border-t pt-4"
+                aria-labelledby="collab-manage-heading"
+              >
+                <h3 id="collab-manage-heading" className="text-sm font-medium">
+                  {t("collaboration.manage")}
+                </h3>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  {isOwner ? (
+                    <Button
+                      variant="destructive"
+                      disabled={managementPending}
+                      onClick={() => setConfirmAction("end-room")}
+                    >
+                      <Power data-icon="inline-start" aria-hidden="true" />
+                      {t("collaboration.action.end")}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="destructive"
+                      disabled={managementPending}
+                      onClick={() => setConfirmAction("leave")}
+                    >
+                      <LogOut data-icon="inline-start" aria-hidden="true" />
+                      {t("collaboration.action.leave")}
+                    </Button>
+                  )}
+                </div>
+              </section>
+            )}
             <AlertDialog
               open={confirmAction !== null}
               onOpenChange={(next) => {
@@ -1232,7 +1354,11 @@ export function CollaborationRoomDialog({
                   </AlertDialogTitle>
                   <AlertDialogDescription>
                     {confirmAction &&
-                      t(CONFIRM_COPY[confirmAction].description)}
+                      t(
+                        confirmAction === "revoke" && room?.linkRole !== "none"
+                          ? "collaboration.link.closeLegacy"
+                          : CONFIRM_COPY[confirmAction].description,
+                      )}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -1242,8 +1368,17 @@ export function CollaborationRoomDialog({
                     onClick={() => {
                       const action = confirmAction;
                       setConfirmAction(null);
-                      if (action && confirmRoomExit?.() !== false)
-                        void manage({ ...command(roomId), action }, true);
+                      if (!action || !room) return;
+                      if (action === "end-room" || action === "leave") {
+                        if (confirmRoomExit?.() !== false)
+                          void manage({ ...command(roomId), action }, true);
+                      } else {
+                        void manage({
+                          ...command(roomId),
+                          action: "set-invite-link",
+                          linkRole: action === "revoke" ? "none" : linkRole,
+                        });
+                      }
                     }}
                   >
                     {confirmAction && t(CONFIRM_COPY[confirmAction].confirm)}
@@ -1325,49 +1460,6 @@ function RoleSelect(props: {
           {INVITE_ROLES.map((value) => (
             <SelectItem key={value} value={value}>
               {t(ROLE_LABEL_KEY[value])}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  );
-}
-
-function LinkAccessSelect(props: {
-  value: LinkRole;
-  disabled: boolean;
-  onChange: (linkRole: LinkRole) => void;
-}) {
-  const { t } = useAppI18n();
-  const Icon = LINK_ROLE_ICON[props.value];
-  return (
-    <Select
-      value={props.value}
-      items={LINK_ROLE_ITEMS.map((value) => ({
-        value,
-        label: t(LINK_ROLE_LABEL_KEY[value]),
-      }))}
-      disabled={props.disabled}
-      onValueChange={(value) => {
-        if (value) props.onChange(value);
-      }}
-    >
-      <SelectTrigger
-        id="collab-link-role"
-        size="sm"
-        aria-label={t("collaboration.linkPermission")}
-        className="text-muted-foreground hover:text-foreground hover:bg-muted -ml-2 border-transparent dark:bg-transparent"
-      >
-        <Icon aria-hidden="true" />
-        <SelectValue />
-      </SelectTrigger>
-      {/* Opens below its trigger instead of over it, so the row it changes
-          stays visible. */}
-      <SelectContent alignItemWithTrigger={false}>
-        <SelectGroup>
-          {LINK_ROLE_ITEMS.map((linkRole) => (
-            <SelectItem key={linkRole} value={linkRole}>
-              {t(LINK_ROLE_LABEL_KEY[linkRole])}
             </SelectItem>
           ))}
         </SelectGroup>

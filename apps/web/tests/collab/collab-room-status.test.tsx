@@ -73,9 +73,11 @@ vi.mock("@/lib/collab/room-session", () => ({
   toCollaborationUsername: () => "tester",
 }));
 
+const invalidatePeople = vi.fn();
 vi.mock("@/trpc/react", () => ({
   api: {
     useUtils: () => ({
+      collaborationRoom: { get: { invalidate: invalidatePeople } },
       client: {
         collaborationRoom: {
           get: { query: roomGetQuery },
@@ -129,6 +131,7 @@ const OVERSIZE_DURABLE: SceneSyncBlock = {
 
 /** Callbacks the hook handed to the (mocked) room session. */
 type SessionCallbacks = {
+  onRoomPeersChange: () => void;
   onSaveStateChange?: (state: {
     status: "idle" | "pending" | "saving" | "saved" | "failed";
     revision: number | null;
@@ -493,10 +496,40 @@ describe("joining a room", () => {
     expect(probe.result?.failureReason).toBe("room-ended");
   });
 
+  it("coalesces owner roster updates and cancels the pending refresh on exit", async () => {
+    joinMutate.mockResolvedValueOnce({
+      roomId: ROOM_ID,
+      role: "owner",
+      token: "proof",
+      relayUrl: "ws://localhost",
+    });
+    const session = await mountRoom();
+    invalidatePeople.mockClear();
+    vi.useFakeTimers();
+    try {
+      session.onRoomPeersChange();
+      session.onRoomPeersChange();
+      expect(invalidatePeople).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(invalidatePeople).toHaveBeenCalledExactlyOnceWith({
+        roomId: ROOM_ID,
+      });
+      session.onRoomPeersChange();
+      unmountRoom();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(invalidatePeople).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("joins with only the room id: no key step", async () => {
     await mountRoom();
     expect(roomGetQuery).toHaveBeenCalledWith({ roomId: ROOM_ID });
-    expect(joinMutate).toHaveBeenCalledWith({ roomId: ROOM_ID });
+    expect(joinMutate).toHaveBeenCalledWith({
+      roomId: ROOM_ID,
+      initialRoom: { roomId: ROOM_ID, sceneId: "scene-1" },
+    });
     expect(startRoomSession).toHaveBeenCalledTimes(1);
     expect(probe.result?.failureReason).toBeNull();
   });

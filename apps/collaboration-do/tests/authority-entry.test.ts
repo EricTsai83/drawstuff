@@ -89,17 +89,168 @@ function mockAdapter() {
       );
     });
 }
-function post(body: unknown, secret = SERVICE_SECRET) {
+function post(body: unknown, secret = SERVICE_SECRET, supportsInvites = false) {
   return SELF.fetch("https://gateway.test/v1/authority", {
     method: "POST",
     headers: {
       authorization: `Bearer ${secret}`,
+      ...(supportsInvites ? { "x-drawstuff-invite-links": "1" } : {}),
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
   });
 }
 describe("formal authority Gateway", () => {
+  it("redeems reusable owner-issued links through registration, then uses only individual grants", async () => {
+    const f = fixture();
+    const fetchSpy = mockAdapter();
+    try {
+      await runInDurableObject(f.stub, async (_instance, state) => {
+        const a = new RoomAuthority(state.storage, f.roomId);
+        const envelope = () => ({
+          v: 1 as const,
+          roomId: f.roomId,
+          operationId: crypto.randomUUID(),
+          deadline: Date.now() + 50_000,
+        });
+        const execute = (request: AuthorityRequest, identity = owner) =>
+          applyAuthorityEntry(
+            a,
+            { proof: proof(request, identity), request },
+            config,
+          );
+        const generate = (linkRole: "viewer" | "editor" | "none") =>
+          execute({ ...envelope(), action: "set-invite-link", linkRole });
+        const join = (actor: TrustedIdentity, inviteToken?: string) =>
+          execute({ ...envelope(), action: "join", inviteToken }, actor);
+        const denied = { ok: false, error: "forbidden" };
+        await execute(f.create);
+        state.storage.sql.exec("UPDATE authority_room SET state='ready'");
+        const before = Date.now();
+        const issue = {
+          ...envelope(),
+          action: "set-invite-link" as const,
+          linkRole: "viewer" as const,
+        };
+        expect(await execute(issue, guest)).toMatchObject(denied);
+        expect(await execute(issue)).toMatchObject({ ok: true });
+        const first = a.management(owner, "", "", true).inviteLink!;
+        expect(a.management(owner)).not.toHaveProperty("inviteLink");
+        expect(first.expiresAt).toBeGreaterThanOrEqual(before + 7 * 86400000);
+        expect(first.expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86400000);
+        await execute(issue);
+        expect(a.management(owner, "", "", true).inviteLink).toEqual(first);
+        expect(await join(guest)).toMatchObject(denied);
+        expect(await join(guest, crypto.randomUUID())).toMatchObject(denied);
+        expect(await join(guest, first.token)).toMatchObject({
+          ok: true,
+          result: { role: "viewer" },
+        });
+        expect(a.management(guest, "", "", true).inviteLink).toBeUndefined();
+        const another = {
+          ...guest,
+          subject: "second",
+          email: "second@example.com",
+        };
+        expect(await join(another, first.token)).toMatchObject({
+          ok: true,
+          result: { role: "viewer" },
+        });
+        expect(a.management(owner).allowlist).toHaveLength(2);
+        expect(
+          await execute({
+            ...envelope(),
+            action: "get-management",
+            peopleOnly: true,
+          }),
+        ).toMatchObject({
+          ok: true,
+          result: {
+            inviteLink: first,
+            members: [{ userId: owner.subject }],
+            allowlist: [
+              { email: guest.email, role: "viewer" },
+              { email: another.email, role: "viewer" },
+            ],
+          },
+        });
+        await generate("editor");
+        const second = a.management(owner, "", "", true).inviteLink!;
+        expect(second.token).not.toBe(first.token);
+        const third = {
+          ...guest,
+          subject: "third",
+          email: "third@example.com",
+        };
+        expect(await join(third, first.token)).toMatchObject(denied);
+        expect(await join(guest, second.token)).toMatchObject({
+          ok: true,
+          result: { role: "viewer" },
+        });
+        expect(await join(third, second.token)).toMatchObject({
+          ok: true,
+          result: { role: "editor" },
+        });
+        await execute({
+          ...envelope(),
+          action: "allow-email",
+          email: third.email,
+          role: "viewer",
+        });
+        expect(await join(third, second.token)).toMatchObject({
+          ok: true,
+          result: { role: "viewer" },
+        });
+        await execute({
+          ...envelope(),
+          action: "remove-email",
+          email: third.email,
+        });
+        expect(await join(third, second.token)).toMatchObject(denied);
+        await execute({
+          ...envelope(),
+          action: "allow-email",
+          email: third.email,
+          role: "editor",
+        });
+        await execute({ ...envelope(), action: "leave" }, third);
+        expect(await join(third, second.token)).toMatchObject({
+          ok: true,
+          result: { role: "editor" },
+        });
+        await execute({
+          ...envelope(),
+          action: "remove-email",
+          email: third.email,
+        });
+        await generate("none");
+        expect(a.management(owner, "", "", true).inviteLink).toBeNull();
+        expect(await join(guest)).toMatchObject({
+          ok: true,
+          result: { role: "viewer" },
+        });
+        expect(await join(third, second.token)).toMatchObject(denied);
+        await generate("editor");
+        const newLink = a.management(owner, "", "", true).inviteLink!;
+        state.storage.sql.exec(
+          "UPDATE authority_invite_link SET expires_at=?",
+          Date.now(),
+        );
+        expect(await join(third, newLink.token)).toMatchObject(denied);
+        expect(a.management(owner, "", "", true).inviteLink).toBeNull();
+        await a.expireInitialization();
+        expect(
+          state.storage.sql
+            .exec("SELECT * FROM authority_invite_link")
+            .toArray(),
+        ).toHaveLength(0);
+        expect(a.role(another)).toBe("viewer");
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("persists invitation removal during adapter failure without granting offline access", async () => {
     const f = fixture();
     const fetchSpy = mockAdapter();
@@ -212,6 +363,42 @@ describe("formal authority Gateway", () => {
           state: "initializing",
         }),
       );
+      await runInDurableObject(f.stub, (_instance, state) => {
+        state.storage.sql.exec("UPDATE authority_room SET state='ready'");
+      });
+      const envelope = {
+        v: 1 as const,
+        roomId: f.roomId,
+        deadline: Date.now() + 50_000,
+      };
+      const createLink = {
+        ...envelope,
+        operationId: crypto.randomUUID(),
+        action: "set-invite-link" as const,
+        linkRole: "viewer" as const,
+      };
+      expect(
+        (await post({ request: createLink, proof: proof(createLink) })).status,
+      ).toBe(200);
+      for (const supportsInvites of [false, true]) {
+        const request = {
+          ...envelope,
+          operationId: crypto.randomUUID(),
+          action: "get-management" as const,
+        };
+        const reply = await post(
+          { request, proof: proof(request) },
+          SERVICE_SECRET,
+          supportsInvites,
+        );
+        expect(reply.status).toBe(200);
+        const result = await reply.json();
+        if (supportsInvites)
+          expect(result).toMatchObject({
+            result: { inviteLink: { role: "viewer" } },
+          });
+        else expect(result).not.toHaveProperty("result.inviteLink");
+      }
     } finally {
       await changeAdapterUrl(originalUrl);
       fetchSpy.mockRestore();

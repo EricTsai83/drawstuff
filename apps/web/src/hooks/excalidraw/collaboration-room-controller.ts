@@ -67,7 +67,10 @@ type CollaborationRoomBackend = {
   /** Live Room metadata; never a DB role projection. */
   getRoom: (input: { roomId: RoomId }) => Promise<RoomLookup>;
   /** Gets a fresh identity proof; the socket grants the current Room role. */
-  joinRoom: (input: { roomId: RoomId }) => Promise<RoomJoin>;
+  joinRoom: (input: {
+    roomId: RoomId;
+    initialRoom?: RoomLookup;
+  }) => Promise<RoomJoin>;
   snapshotApi: RoomSessionOptions["snapshotApi"];
   assetApi: RoomSessionOptions["assetApi"];
 };
@@ -97,6 +100,7 @@ export type CollaborationRoomControllerDeps = {
   cancelPendingCanvasDecision: () => void;
   onSaveStateChange?: RoomSessionOptions["onSaveStateChange"];
   onSourceScene?: (sceneId: string | null) => void;
+  onRoomPeersChange?: () => void;
   /** The room's name as its owner set it ("" when unnamed). */
   onRoomLabel?: (label: string) => void;
   restorePersonalCanvas?: () => void;
@@ -212,9 +216,11 @@ export function createCollaborationRoomController(
    * Only this call is retried, never the surrounding bootstrap. Authorization
    * succeeds before canvas preparation or ownership can change.
    */
-  const joinRoom = async (): Promise<RoomJoin | null> => {
+  const joinRoom = async (
+    initialRoom: RoomLookup,
+  ): Promise<RoomJoin | null> => {
     const joinOutcome = await joinWithRateLimitRetry({
-      attempt: () => backend.joinRoom({ roomId }),
+      attempt: () => backend.joinRoom({ roomId, initialRoom }),
       isCancelled: () => cancelled,
       wait: waitBeforeRejoin,
     });
@@ -266,6 +272,9 @@ export function createCollaborationRoomController(
       username: toCollaborationUsername(deps.getUsername()),
       snapshotApi: backend.snapshotApi,
       assetApi: backend.assetApi,
+      onRoomPeersChange: () => {
+        if (!cancelled && joined.role === "owner") deps.onRoomPeersChange?.();
+      },
       onSaveStateChange: (state) => {
         if (!cancelled) deps.onSaveStateChange?.(state);
       },
@@ -403,7 +412,7 @@ export function createCollaborationRoomController(
       const room = await lookUpRoom();
       if (!room) return;
       deps.onRoomLabel?.(room.label);
-      const joined = await joinRoom();
+      const joined = await joinRoom(room);
       if (!joined || cancelled) return;
       const reloading = readCanvasRoomId() === roomId;
       const isOpenScene =

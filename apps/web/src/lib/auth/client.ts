@@ -1,5 +1,7 @@
 import { createAuthClient } from "better-auth/react"; // make sure to import from better-auth/react
 
+import { rememberInviteForSignIn } from "@/lib/collab/room-link";
+
 export const authClient = createAuthClient({
   /** The base URL of the server (optional if you're using the same domain) */
   // baseURL: "http://localhost:3000",
@@ -29,8 +31,10 @@ class GoogleSignInError extends Error {
  * share link's key.
  */
 function signInReturnPath(): string {
-  const { pathname, search } = window.location;
-  return pathname === "/login" ? "/" : `${pathname}${search}`;
+  const url = new URL(window.location.href);
+  if (url.pathname === "/login") return "/";
+  rememberInviteForSignIn(url);
+  return url.pathname + url.search;
 }
 
 export const signInWithGoogle = async (): Promise<void> => {

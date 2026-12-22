@@ -2,6 +2,7 @@ import "server-only";
 import { TRPCError } from "@trpc/server";
 import {
   AUTHORITY_GATEWAY_PATH,
+  INVITE_LINK_HEADER,
   AUTHORITY_LIMITS,
   authorityGatewayResponseSchema,
   type AuthorityRequest,
@@ -38,6 +39,7 @@ async function postToGateway(
     cache: "no-store",
     headers: {
       authorization: `Bearer ${config.secret}`,
+      [INVITE_LINK_HEADER]: "1",
       "content-type": "application/json",
     },
     body,

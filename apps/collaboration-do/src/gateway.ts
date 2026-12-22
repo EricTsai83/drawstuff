@@ -13,6 +13,7 @@ import {
   AUTHORITY_GATEWAY_PATH,
   AUTHORITY_LIMITS,
   authorityGatewayRequestSchema,
+  INVITE_LINK_HEADER,
   snapshotGatewayRequestSchema,
   SNAPSHOT_GATEWAY_PATH,
   SNAPSHOT_REQUEST_HEADER,
@@ -346,6 +347,13 @@ async function handleAuthority(
     "intent" in parsed.data.request
       ? parsed.data.request.intent.roomId
       : parsed.data.request.roomId;
+  // Negotiate the new result separately from the strict JSON request.
+  if (
+    "action" in parsed.data.request &&
+    parsed.data.request.action === "get-management"
+  )
+    parsed.data.request.peopleOnly =
+      request.headers.get(INVITE_LINK_HEADER) === "1";
   const verified = verifyIdentityProof({
     token: parsed.data.proof,
     secret: env.COLLAB_IDENTITY_SECRET,
