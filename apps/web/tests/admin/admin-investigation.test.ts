@@ -262,6 +262,27 @@ describe("admin investigation", () => {
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   });
 
+  it("paginates filtered users by newest first and ascending ID for ties", async () => {
+    const createdAt = new Date("2026-10-10T10:00:00Z");
+    await testDb.insert(schema.user).values(
+      ["a", "b", "c", "old"].map((id) => ({
+        id,
+        name: "Team",
+        email: `${id}@team.test`,
+        createdAt: id === "old" ? new Date("2026-10-09T10:00:00Z") : createdAt,
+      })),
+    );
+    const filters = { search: "Team", limit: 2 };
+    const first = await admin().listUsers(filters);
+    expect(first.map(({ id }) => id)).toEqual(["a", "b"]);
+    const cursor = { id: "b", createdAt };
+    const next = await admin().listUsers({ ...filters, cursor });
+    expect(next.map(({ id }) => id)).toEqual(["c", "old"]);
+    expect(
+      await admin().listUsers({ ...filters, cursor, operatorsOnly: true }),
+    ).toEqual([]);
+  });
+
   it("filters the user list to administrators", async () => {
     const operators = await admin().listUsers({
       search: "",

@@ -1,7 +1,7 @@
 "use client";
 
 import { authClient } from "@/lib/auth/client";
-import { api } from "@/trpc/react";
+import { api, type RouterOutputs } from "@/trpc/react";
 
 type WorkspaceOption = {
   id: string;
@@ -14,6 +14,7 @@ type WorkspaceOption = {
 type UseWorkspaceOptionsParams = {
   enabled?: boolean;
   staleTimeMs?: number;
+  initialData?: RouterOutputs["workspace"]["listWithMeta"];
 };
 
 // module-level 常數：查詢尚未回來時回傳穩定 identity，避免每 render 產生新陣列
@@ -29,8 +30,12 @@ export function useWorkspaceOptions(params: UseWorkspaceOptionsParams = {}) {
     data: workspacesData,
     isLoading: isLoadingList,
     isFetching: isFetchingList,
+    isPending,
+    isError,
+    refetch,
   } = api.workspace.listWithMeta.useQuery(undefined, {
     enabled,
+    initialData: params.initialData,
     staleTime,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
@@ -50,5 +55,8 @@ export function useWorkspaceOptions(params: UseWorkspaceOptionsParams = {}) {
     activeWorkspaceId: lastActiveWorkspaceId,
     isLoading: isLoadingList,
     isFetchingWorkspaces: isFetchingList,
+    isPending,
+    isError,
+    refetch,
   } as const;
 }

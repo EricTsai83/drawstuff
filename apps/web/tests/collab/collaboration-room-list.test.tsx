@@ -204,6 +204,23 @@ describe("collaboration room list", () => {
     expect(refetch).toHaveBeenCalledTimes(2);
   });
 
+  it("pauses both queries and the focus listener while hidden", () => {
+    render(empty);
+    listQuery.mockClear();
+    act(() => root.render(<CollaborationRoomList active={false} />));
+    for (const section of ["mine", "link"]) {
+      expect(listQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ section }),
+        expect.objectContaining({ enabled: false }),
+      );
+    }
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(refetch).not.toHaveBeenCalled();
+    act(() => root.render(<CollaborationRoomList active />));
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(refetch).toHaveBeenCalledTimes(2);
+  });
+
   it("hints inside an empty section when the other has rooms", () => {
     render({ isSuccess: true, data: { rooms: [room({})], nextCursor: null } });
     expect(section("mine").textContent).not.toContain(MINE_EMPTY);

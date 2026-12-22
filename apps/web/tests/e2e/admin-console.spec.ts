@@ -397,3 +397,47 @@ test("operators look up a room and take an account's content down", async ({
     fullPage: true,
   });
 });
+
+test("pages through users with identical timestamps and resets the cursor on filtering", async ({
+  page,
+}) => {
+  const client = postgres(DATABASE_URL, { max: 1 });
+  try {
+    const db = drizzle(client, { schema });
+    const createdAt = new Date();
+    await db.insert(schema.user).values(
+      Array.from({ length: 27 }, (_, index) => ({
+        id: `e2e-page-${index}`,
+        name: `Directory ${index}`,
+        email: `directory-${index}@e2e.test`,
+        createdAt,
+      })),
+    );
+  } finally {
+    await client.end();
+  }
+  await signIn(page);
+  await page.goto("/admin");
+  await openPage(page, "Users");
+  const search = page.locator("#admin-user-search");
+  await search.fill("directory-");
+  await search.press("Enter");
+  const emails = page.getByText(/^directory-\d+@e2e\.test$/);
+  await expect(emails).toHaveCount(25);
+  const first = await emails.allTextContents();
+  const next = page.getByRole("button", { name: "Next page" });
+  await next.click();
+  await expect(emails).toHaveCount(2);
+  expect(new Set([...first, ...(await emails.allTextContents())]).size).toBe(
+    27,
+  );
+  await expect(next).toBeDisabled();
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(emails).toHaveText(first);
+  await next.click();
+  await expect(emails).toHaveCount(2);
+  await search.fill("admin@e2e.test");
+  await search.press("Enter");
+  await expect(page.getByText("admin@e2e.test", { exact: true })).toBeVisible();
+  await expect(next).toBeHidden();
+});

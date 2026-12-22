@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  gt,
   ilike,
   inArray,
   isNotNull,
@@ -155,11 +156,23 @@ export const adminRouter = createTRPCRouter({
         search: z.string().trim().max(200).default(""),
         limit: z.number().int().min(1).max(50).default(25),
         operatorsOnly: z.boolean().default(false),
+        cursor: z
+          .object({ createdAt: z.date(), id: z.string().min(1) })
+          .optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
       const pattern = `%${input.search.replace(/[\\%_]/g, "\\$&")}%`;
       const filter = and(
+        input.cursor
+          ? or(
+              lt(user.createdAt, input.cursor.createdAt),
+              and(
+                eq(user.createdAt, input.cursor.createdAt),
+                gt(user.id, input.cursor.id),
+              ),
+            )
+          : undefined,
         input.search
           ? or(
               ilike(user.name, pattern),

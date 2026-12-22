@@ -26,27 +26,40 @@ export default async function DashboardContent({
 
   if (!session) return <AuthRequired />;
 
-  void api.workspace.listWithMeta.prefetch();
+  const view = searchParams?.view;
+  const rooms = (Array.isArray(view) ? view[0] : view) === "rooms";
   // client 端以 useInfiniteQuery + workspaceId 查詢，prefetch 必須用相同的
   // input 走 infinite 模式，query key 才對得上（否則 hydration 不命中，白跑一次查詢）
   const hasActiveFilters = FILTER_PARAM_KEYS.some((key) =>
     Boolean(searchParams?.[key]),
   );
-  if (!hasActiveFilters) {
-    const { lastActiveWorkspaceId } = await api.workspace.listWithMeta();
-    if (lastActiveWorkspaceId) {
-      void api.scene.getUserScenesInfinite.prefetchInfinite({
-        limit: 10,
-        workspaceId: lastActiveWorkspaceId,
-        archived: false,
-      });
-    }
+  // Reuse the lookup as initial query data. On failure the client can retry.
+  const initialWorkspaces =
+    rooms || hasActiveFilters
+      ? undefined
+      : await api.workspace.listWithMeta().catch(() => undefined);
+  if (!rooms && hasActiveFilters) {
+    void api.workspace.listWithMeta.prefetch();
+  }
+  const workspaceId =
+    initialWorkspaces?.lastActiveWorkspaceId ??
+    initialWorkspaces?.defaultWorkspaceId;
+  if (workspaceId) {
+    void api.scene.getUserScenesInfinite.prefetchInfinite({
+      limit: 10,
+      workspaceId,
+      archived: false,
+    });
   }
 
   return (
     <Suspense fallback={<DashboardListFallback showHeading={showHeading} />}>
       <HydrateClient>
-        <SceneSearchList key={session.user.id} showHeading={showHeading} />
+        <SceneSearchList
+          key={session.user.id}
+          showHeading={showHeading}
+          initialWorkspaces={initialWorkspaces}
+        />
       </HydrateClient>
     </Suspense>
   );

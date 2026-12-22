@@ -122,7 +122,7 @@ const roomUrl = (roomId: string) => {
 };
 
 /** Two locator lists: rooms owned or invited to, and rooms opened via a link. */
-export function CollaborationRoomList() {
+export function CollaborationRoomList({ active = true }: { active?: boolean }) {
   const { t } = useAppI18n();
   const utils = api.useUtils();
   const router = useRouter();
@@ -130,11 +130,11 @@ export function CollaborationRoomList() {
   const [linkCursor, setLinkCursor] = useState<ListCursor | undefined>();
   const mine = api.collaborationRoom.list.useQuery(
     { section: "mine", limit: 30, cursor: mineCursor },
-    LIST_FRESHNESS,
+    { ...LIST_FRESHNESS, enabled: active },
   );
   const link = api.collaborationRoom.list.useQuery(
     { section: "link", limit: 30, cursor: linkCursor },
-    LIST_FRESHNESS,
+    { ...LIST_FRESHNESS, enabled: active },
   );
   // React Query's focus refetch listens to visibilitychange only, which never
   // fires when the user switches between two visible windows (the invite email
@@ -142,13 +142,14 @@ export function CollaborationRoomList() {
   const refetchMine = mine.refetch;
   const refetchLink = link.refetch;
   useEffect(() => {
+    if (!active) return;
     const onFocus = () => {
-      void refetchMine();
-      void refetchLink();
+      void refetchMine({ cancelRefetch: false });
+      void refetchLink({ cancelRefetch: false });
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refetchMine, refetchLink]);
+  }, [active, refetchMine, refetchLink]);
   const initializer = useRef<ReturnType<
     typeof createRoomInitialization
   > | null>(null);
