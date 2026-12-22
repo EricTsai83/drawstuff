@@ -43,7 +43,7 @@ export const QUERIES = {
     return row?.thumbnailFileKey ?? undefined;
   },
 
-  // 條件更新場景縮圖：只在縮圖仍是呼叫端讀到的 key（或尚未設定）時生效。
+  // 條件更新場景縮圖：版本相符且縮圖仍是呼叫端讀到的 key（或尚未設定）才生效。
   // 讀 key 與寫 key 是兩個 statement，沒有 CAS 的話兩個並發上傳交錯會讓
   // 其中一個新 key 永久孤兒（縮圖沒有 GC 兜底）；落敗方（回傳空陣列）由
   // 呼叫端回收自己剛上傳的物件。
@@ -52,6 +52,7 @@ export const QUERIES = {
     args: {
       thumbnailUrl: string;
       thumbnailFileKey: string;
+      expectedRevision: number;
       expectedThumbnailFileKey: string | null;
     },
   ) {
@@ -66,6 +67,7 @@ export const QUERIES = {
       .where(
         and(
           eq(scene.id, id),
+          eq(scene.revision, args.expectedRevision),
           args.expectedThumbnailFileKey === null
             ? isNull(scene.thumbnailFileKey)
             : or(

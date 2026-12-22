@@ -1,6 +1,7 @@
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { vi } from "vitest";
+import type * as ExcalidrawModule from "@/lib/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@drawstuff/excalidraw-adapter/types";
 
 /**
@@ -23,6 +24,7 @@ export const mocks = {
   getCurrentSceneSnapshot: vi.fn(),
   exportSceneThumbnail: vi.fn(),
   prepareSceneDataForExport: vi.fn(),
+  prepareSceneFilesForExport: vi.fn(),
   invalidateScenes: vi.fn(),
   invalidateCategories: vi.fn(),
   toastError: vi.fn(),
@@ -78,12 +80,14 @@ vi.mock("@/trpc/react", () => ({
 vi.mock("@/lib/render-published-artifacts", () => ({
   renderPublishedArtifacts: mocks.renderPublishedArtifacts,
 }));
-vi.mock("@/lib/excalidraw", () => ({
+vi.mock("@/lib/excalidraw", async (importOriginal) => ({
+  ...(await importOriginal<typeof ExcalidrawModule>()),
   getCurrentSceneSnapshot: mocks.getCurrentSceneSnapshot,
   exportSceneThumbnail: mocks.exportSceneThumbnail,
 }));
 vi.mock("@/lib/export-scene-to-backend", () => ({
   prepareSceneDataForExport: mocks.prepareSceneDataForExport,
+  prepareSceneFilesForExport: mocks.prepareSceneFilesForExport,
 }));
 vi.mock("@/lib/import-data-from-db", () => ({
   getSceneMetaBySceneId: mocks.getSceneMeta,

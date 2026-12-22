@@ -26,6 +26,7 @@ import { useExportHandlers } from "@/hooks/excalidraw/use-export-handlers";
 import { readCanvasRoomId } from "@/lib/collab/canvas-room-marker";
 import { preservedSourceScene } from "@/lib/collab/personal-draft";
 import { getEditorStorageMode } from "@/lib/editor-storage-mode";
+import { useSceneRename } from "@/hooks/excalidraw/use-scene-rename";
 import { useScenePersistence } from "@/hooks/excalidraw/use-scene-persistence";
 import { closeExcalidrawDialog } from "@/lib/excalidraw";
 import type { AuthSessionData } from "@/lib/types";
@@ -50,7 +51,7 @@ export function useEditorPersistence(options: {
     setIsShareDialogOpen,
   } = options;
   const { t } = useAppI18n();
-  const { currentWorkspaceId, updateLastSyncedRevision } = useSceneSession();
+  const { currentWorkspaceId } = useSceneSession();
   const {
     exportScene,
     exportStatus,
@@ -74,7 +75,7 @@ export function useEditorPersistence(options: {
     clearLastConflict,
   } = useCloudUpload(openCloudUploadDialog, excalidrawAPI);
   const utils = api.useUtils();
-  const renameSceneMutation = api.scene.renameScene.useMutation();
+  const renameScene = useSceneRename();
 
   // 當雲端上傳進行中時，阻止關閉視窗/重整，直到使用者確認
   useConfirmBeforeUnload(uploadStatus === "uploading");
@@ -196,26 +197,9 @@ export function useEditorPersistence(options: {
     await handleExportLink();
   }, [handleExportLink]);
 
-  // Was an inline arrow on `SceneRenameDialog`; deliberately not memoized so
-  // the prop keeps the per-render identity it always had.
   const handleSceneRename = (newName: string): void => {
-    // 先同步更新到 Excalidraw appState
     handleSetSceneName(newName);
-    // 若已有雲端場景 ID，直接更新 DB 名稱
-    if (currentSceneId && getEditorStorageMode() === "personal") {
-      renameSceneMutation.mutate(
-        { id: currentSceneId, name: newName },
-        {
-          onSuccess: (data) => {
-            void utils.scene.getUserScenesInfinite.invalidate();
-            if (data.revision != null) {
-              updateLastSyncedRevision(data.revision);
-            }
-          },
-          onError: () => toast.error(t("errors.failedToUpdateSceneName")),
-        },
-      );
-    }
+    void renameScene(newName);
   };
 
   const handleUpdateSource = useCallback(

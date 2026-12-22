@@ -49,6 +49,8 @@ type SceneSessionContextValue = {
     id: string;
     revision?: number;
     workspaceId?: string;
+    /** Cloud acknowledgements do not replace another tab's cached canvas. */
+    fromCloudSave?: boolean;
     /** Preserve edits made after the snapshot being acknowledged. */
     isDirty?: boolean;
   }) => void;
@@ -56,6 +58,13 @@ type SceneSessionContextValue = {
   reloadSceneSession: (restoredFromGeneration?: number) => void;
   markCurrentSceneDirty: () => void;
   markCurrentSceneClean: () => void;
+  /** A metadata edit must never acknowledge a newer drawing from another tab. */
+  acknowledgeSceneMetadata: (result: {
+    id: string;
+    revision: number;
+    workspaceId?: string;
+    rename?: { from: string; to: string };
+  }) => void;
   /** Update only the synced revision without touching dirty state.
    *  Useful after operations that bump the server revision without
    *  changing scene content (e.g. rename). */
@@ -76,6 +85,7 @@ type SceneSessionContextValue = {
 
 type CanvasLifecycle = {
   isCollaborationActive: () => boolean;
+  applySceneRename: (from: string, to: string) => boolean;
   resetAfterWorkspaceDeletion: () => void;
 };
 
@@ -163,12 +173,15 @@ export function SceneSessionProvider({
       revision,
       workspaceId,
       isDirty: dirty = false,
+      fromCloudSave = false,
     }: {
       id: string;
       revision?: number;
       workspaceId?: string;
       isDirty?: boolean;
+      fromCloudSave?: boolean;
     }) => {
+      const persist = !fromCloudSave || matchesStoredScene(identityRef.current);
       canvasGenerationRef.current += 1;
       canvasSaveGenerationRef.current = canvasGenerationRef.current;
       identityRef.current = {
@@ -183,6 +196,7 @@ export function SceneSessionProvider({
       }
       setIsDirty(dirty);
       isDirtyRef.current = dirty;
+      if (!persist) return;
       try {
         saveCurrentSceneIdToStorage(id);
         if (revision !== undefined) {
@@ -314,6 +328,31 @@ export function SceneSessionProvider({
     }
   }, []);
 
+  const acknowledgeSceneMetadata = useCallback<
+    SceneSessionContextValue["acknowledgeSceneMetadata"]
+  >(
+    ({ id, revision, workspaceId, rename }) => {
+      const current = identityRef.current;
+      if (
+        current.id !== id ||
+        current.revision === undefined ||
+        revision !== current.revision + 1 ||
+        canvasLifecycleRef.current?.isCollaborationActive()
+      )
+        return;
+      // Advancing the revision with the old canvas name would allow the
+      // next drawing save to silently undo the dashboard rename.
+      if (
+        rename &&
+        !canvasLifecycleRef.current?.applySceneRename(rename.from, rename.to)
+      )
+        return;
+      if (workspaceId !== undefined) updateCurrentWorkspaceId(workspaceId);
+      updateLastSyncedRevision(revision);
+    },
+    [updateCurrentWorkspaceId, updateLastSyncedRevision],
+  );
+
   const suppressDirtyTracking = useCallback(
     (safetyNetMs?: number) => {
       doSuppress(safetyNetMs);
@@ -376,6 +415,7 @@ export function SceneSessionProvider({
       reloadSceneSession,
       markCurrentSceneDirty,
       markCurrentSceneClean,
+      acknowledgeSceneMetadata,
       updateLastSyncedRevision,
       updateCurrentWorkspaceId,
       suppressDirtyTracking,
@@ -399,6 +439,7 @@ export function SceneSessionProvider({
       reloadSceneSession,
       markCurrentSceneDirty,
       markCurrentSceneClean,
+      acknowledgeSceneMetadata,
       updateLastSyncedRevision,
       updateCurrentWorkspaceId,
       suppressDirtyTracking,

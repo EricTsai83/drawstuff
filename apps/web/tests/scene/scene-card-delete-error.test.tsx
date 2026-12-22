@@ -3,19 +3,52 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { toastError, deleteMutate, routerBack } = vi.hoisted(() => ({
-  toastError: vi.fn(),
-  deleteMutate: vi.fn(),
-  routerBack: vi.fn(),
-}));
+const { fetchScene, saveScene, acknowledge, generation, editDialog } =
+  vi.hoisted(() => ({
+    fetchScene: vi.fn(),
+    saveScene: vi.fn(),
+    acknowledge: vi.fn(),
+    generation: vi.fn(() => 1),
+    editDialog: vi.fn(
+      (_props: {
+        onConfirm: (payload: {
+          name: string;
+          description: string;
+          categories: string[];
+        }) => Promise<void>;
+      }) => null,
+    ),
+  }));
+
+const { toastError, toastWarning, publish, copy, deleteMutate, routerBack } =
+  vi.hoisted(() => ({
+    toastError: vi.fn(),
+    toastWarning: vi.fn(),
+    publish: vi.fn(),
+    copy: vi.fn(),
+    deleteMutate: vi.fn(),
+    routerBack: vi.fn(),
+  }));
 
 vi.mock("sonner", () => ({
   toast: {
     error: toastError,
     info: vi.fn(),
     success: vi.fn(),
-    warning: vi.fn(),
+    warning: toastWarning,
+    loading: () => "publishing",
   },
+}));
+
+vi.mock("@/lib/clipboard", () => ({ copyTextToSystemClipboard: copy }));
+vi.mock("@/lib/import-data-from-db", () => ({
+  loadOwnedSceneForRender: async () => ({ revision: 1 }),
+}));
+vi.mock("@/lib/render-published-artifacts", () => ({
+  renderPublishedArtifacts: async () => ({}),
+}));
+vi.mock("@/hooks/use-published-artifacts", () => ({
+  usePublishedArtifactUpload: () => async () => ({}),
 }));
 
 vi.mock("next/image", () => ({
@@ -40,13 +73,14 @@ vi.mock("@/hooks/scene-session-context", () => ({
   useSceneSession: () => ({
     currentSceneId: undefined,
     clearCurrentScene: vi.fn(),
-    updateLastSyncedRevision: vi.fn(),
-    updateCurrentWorkspaceId: vi.fn(),
+    acknowledgeSceneMetadata: acknowledge,
+    getCanvasGeneration: generation,
+    getCurrentSceneIdentity: () => ({}),
   }),
 }));
 
 vi.mock("@/components/scene-edit-dialog", () => ({
-  SceneEditDialog: () => null,
+  SceneEditDialog: editDialog,
 }));
 
 vi.mock("@/components/scene-card-menu", () => ({
@@ -55,13 +89,29 @@ vi.mock("@/components/scene-card-menu", () => ({
   }: {
     onAction: (action: string, e: unknown) => void;
   }) => (
-    <button
-      type="button"
-      data-testid="menu-delete"
-      onClick={(e) => onAction("delete", e)}
-    >
-      menu-delete
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid="menu-edit"
+        onClick={(e) => onAction("edit", e)}
+      >
+        edit
+      </button>
+      <button
+        type="button"
+        data-testid="menu-publish"
+        onClick={(e) => onAction("publish", e)}
+      >
+        publish
+      </button>
+      <button
+        type="button"
+        data-testid="menu-delete"
+        onClick={(e) => onAction("delete", e)}
+      >
+        menu-delete
+      </button>
+    </>
   ),
 }));
 
@@ -153,15 +203,17 @@ vi.mock("@/trpc/react", () => {
       useUtils: () => ({
         scene: {
           getUserScenesInfinite: { invalidate: vi.fn() },
-          getScene: { invalidate: vi.fn(), fetch: vi.fn() },
+          getScene: { invalidate: vi.fn(), fetch: fetchScene },
         },
         workspace: { listWithMeta: { invalidate: vi.fn() } },
         category: { list: { invalidate: vi.fn() } },
       }),
       scene: {
-        saveScene: { useMutation: () => idleMutation },
+        saveScene: { useMutation: () => ({ mutateAsync: saveScene }) },
         moveToWorkspace: { useMutation: () => idleMutation },
-        publish: { useMutation: () => idleMutation },
+        publish: {
+          useMutation: () => ({ isPending: false, mutateAsync: publish }),
+        },
         unpublish: { useMutation: () => idleMutation },
         archive: { useMutation: () => idleMutation },
         unarchive: { useMutation: () => idleMutation },
@@ -217,6 +269,7 @@ afterEach(() => {
   container?.remove();
   container = undefined;
   root = undefined;
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -285,6 +338,102 @@ describe("SceneCard opening", () => {
     });
     return container.querySelector<HTMLElement>('[role="link"]')!;
   };
+
+  const openEdit = () => {
+    vi.useFakeTimers();
+    renderCard();
+    click(document.querySelector('[data-testid="menu-edit"]'));
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    return (name: string) =>
+      act(async () => {
+        const dialog = editDialog.mock.lastCall?.[0];
+        if (!dialog) throw new Error("missing edit dialog");
+        await dialog.onConfirm({ name, description: "Edited", categories: [] });
+      });
+  };
+
+  it("passes a changed name with the pinned revision acknowledgement", async () => {
+    fetchScene.mockResolvedValueOnce({ revision: 1, sceneData: "drawing" });
+    saveScene.mockResolvedValueOnce({ revision: 2 });
+    await openEdit()("New name");
+    expect(saveScene).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedRevision: 1,
+        data: "drawing",
+        name: "New name",
+      }),
+    );
+    expect(acknowledge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: item.id,
+        revision: 2,
+        rename: { from: item.name, to: "New name" },
+      }),
+    );
+  });
+
+  it("leaves the editor name alone for a description-only change", async () => {
+    fetchScene.mockResolvedValueOnce({ revision: 1, sceneData: "drawing" });
+    saveScene.mockResolvedValueOnce({ revision: 2 });
+    await openEdit()(item.name);
+    expect(acknowledge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        rename: undefined,
+      }),
+    );
+  });
+
+  it("does not acknowledge a rename on a replacement canvas", async () => {
+    fetchScene.mockResolvedValueOnce({ revision: 1, sceneData: "drawing" });
+    saveScene.mockResolvedValueOnce({ revision: 2 });
+    generation.mockReturnValueOnce(1).mockReturnValueOnce(2);
+    await openEdit()("New name");
+    expect(saveScene).toHaveBeenCalledOnce();
+    expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it("rejects remote edits even when the list refreshes while the form is open", async () => {
+    const submit = openEdit();
+    act(() =>
+      root?.render(
+        <SceneCard
+          item={{ ...item, revision: 2, name: "Remote" }}
+          workspaces={[]}
+          categories={undefined}
+        />,
+      ),
+    );
+    fetchScene.mockResolvedValueOnce({ revision: 2, sceneData: "remote" });
+    await submit("Local");
+    expect(saveScene).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith(
+      "The scene was updated elsewhere. Refresh and try again.",
+    );
+  });
+
+  it("shows the live public link when publishing succeeds but copying fails", async () => {
+    publish.mockResolvedValueOnce({ slug: "live", alreadyPublished: false });
+    copy.mockRejectedValueOnce(new Error("Clipboard denied"));
+    renderCard();
+    await act(async () => {
+      click(document.querySelector('[data-testid="menu-publish"]'));
+    });
+    expect(publish).toHaveBeenCalledOnce();
+    expect(toastWarning.mock.lastCall).toMatchObject([
+      "This scene is public. Copy the link below manually.",
+      {
+        id: "publishing",
+        description: {
+          props: { children: window.location.origin + "/p/live" },
+        },
+      },
+    ]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
 
   it("opens the scene on a single click and on Enter", () => {
     const card = renderCard();

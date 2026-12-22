@@ -60,6 +60,7 @@ describe("scene thumbnail replacement", () => {
 
     const result = await replaceSceneThumbnail({
       sceneId,
+      revision: 1,
       fileKey: "key-1",
       fileUrl: "https://files.example/key-1",
       deleteObject: (key) => {
@@ -74,6 +75,52 @@ describe("scene thumbnail replacement", () => {
     expect(await queuedKeys()).toEqual([]);
   });
 
+  it.each(["key-late", "key-live"])(
+    "rejects an old revision without deleting the live thumbnail when the callback names %s",
+    async (fileKey) => {
+      const sceneId = await insertScene("key-live");
+      await testDb
+        .update(schema.scene)
+        .set({ revision: 2 })
+        .where(eq(schema.scene.id, sceneId));
+
+      const result = await replaceSceneThumbnail({
+        sceneId,
+        revision: 1,
+        fileKey,
+        fileUrl: `https://files.example/${fileKey}`,
+        deleteObject: () => Promise.resolve(false),
+      });
+
+      expect(result).toEqual({ applied: false });
+      expect(await thumbnailKeyOf(sceneId)).toBe("key-live");
+      expect(await queuedKeys()).toEqual(
+        fileKey === "key-live"
+          ? []
+          : [["key-late", "replace-thumbnail", "pending"]],
+      );
+    },
+  );
+
+  it("does not delete a live key when identical callbacks race", async () => {
+    const sceneId = await insertScene("previous");
+    const deleted: string[] = [];
+    const callback = () =>
+      replaceSceneThumbnail({
+        sceneId,
+        revision: 1,
+        fileKey: "same",
+        fileUrl: "https://files.example/same",
+        deleteObject: async (key) => {
+          deleted.push(key);
+          return true;
+        },
+      });
+    await Promise.all([callback(), callback()]);
+    expect(await thumbnailKeyOf(sceneId)).toBe("same");
+    expect(deleted).toEqual(["previous"]);
+  });
+
   it("lets two interleaved uploads keep exactly one key and reclaims the losers", async () => {
     // Both calls read the current key before either writes — the historical
     // read-then-write race. The compare-and-set update lets exactly one land;
@@ -84,12 +131,14 @@ describe("scene thumbnail replacement", () => {
     const [first, second] = await Promise.all([
       replaceSceneThumbnail({
         sceneId,
+        revision: 1,
         fileKey: "key-a",
         fileUrl: "https://files.example/key-a",
         deleteObject: () => Promise.resolve(false),
       }),
       replaceSceneThumbnail({
         sceneId,
+        revision: 1,
         fileKey: "key-b",
         fileUrl: "https://files.example/key-b",
         deleteObject: () => Promise.resolve(false),
@@ -113,6 +162,7 @@ describe("scene thumbnail replacement", () => {
 
     const result = await replaceSceneThumbnail({
       sceneId,
+      revision: 1,
       fileKey: "key-late",
       fileUrl: "https://files.example/key-late",
       deleteObject: () => Promise.resolve(false),

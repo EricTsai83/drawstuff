@@ -42,8 +42,7 @@ import {
 } from "@/components/ui/tooltip";
 import { copyTextToSystemClipboard } from "@/lib/clipboard";
 import { getPublishedSceneUrl } from "@/lib/published-scene";
-import { loadOwnedSceneForRender } from "@/lib/import-data-from-db";
-import { renderPublishedArtifacts } from "@/lib/render-published-artifacts";
+import { installExcalidrawAssetPath } from "@/config/excalidraw-asset-path";
 import {
   usePublishedArtifactUpload,
   type PublishedArtifactsInput,
@@ -71,15 +70,19 @@ export const SceneCard = memo(function SceneCard({
   const {
     currentSceneId,
     clearCurrentScene,
-    updateLastSyncedRevision,
-    updateCurrentWorkspaceId,
+    acknowledgeSceneMetadata,
+    getCanvasGeneration,
+    getCurrentSceneIdentity,
   } = useSceneSession();
   const timeAgo = formatDistanceToNow(item.updatedAt, {
     addSuffix: true,
     locale: langCode === "zh-TW" ? zhTW : undefined,
   });
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [edit, setEdit] = useState<{
+    scene: SceneListItem;
+    canvasGeneration: number;
+  } | null>(null);
   const router = useRouter();
 
   const utils = api.useUtils();
@@ -108,7 +111,7 @@ export const SceneCard = memo(function SceneCard({
   const deleteSceneMutation = api.scene.deleteScene.useMutation({
     onSuccess: async () => {
       setShowDeleteDialog(false);
-      if (currentSceneId === item.id) {
+      if (getCurrentSceneIdentity().id === item.id) {
         clearCurrentScene();
       }
       toast.success(t("toast.scene.deleted", { name: item.name }));
@@ -162,9 +165,7 @@ export const SceneCard = memo(function SceneCard({
           id: item.id,
           expectedRevision: item.revision,
         });
-        if (item.id === currentSceneId) {
-          updateLastSyncedRevision(result.revision);
-        }
+        acknowledgeSceneMetadata(result);
         await invalidateSceneQueries(item.id);
         toast.success(
           t(
@@ -186,17 +187,22 @@ export const SceneCard = memo(function SceneCard({
       item.id,
       item.revision,
       currentSceneId,
-      updateLastSyncedRevision,
+      acknowledgeSceneMetadata,
       invalidateSceneQueries,
       t,
     ],
   );
 
-  const handleEditScene = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    // 延遲一個 tick，避免與 DropdownMenu 的點擊事件衝突導致 Dialog 立即關閉
-    setTimeout(() => setIsEditOpen(true), 0);
-  }, []);
+  const handleEditScene = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      // Pin the version the user saw, even if the list refreshes mid-edit.
+      const snapshot = { scene: item, canvasGeneration: getCanvasGeneration() };
+      // 延遲一個 tick，避免與 DropdownMenu 的點擊事件衝突導致 Dialog 立即關閉
+      setTimeout(() => setEdit(snapshot), 0);
+    },
+    [item, getCanvasGeneration],
+  );
 
   const handleConfirmEdit = async (payload: {
     name: string;
@@ -204,47 +210,77 @@ export const SceneCard = memo(function SceneCard({
     categories: string[];
     workspaceId?: string;
   }) => {
+    if (!edit) return;
+    const { scene, canvasGeneration } = edit;
     try {
-      // 列表 payload 不再帶 sceneData：儲存前一律單抓完整場景。
-      const full: RouterOutputs["scene"]["getScene"] =
-        await utils.scene.getScene.fetch({ id: item.id });
-      const dataString = full?.sceneData ?? undefined;
-      const fetchedRevision: unknown = full?.revision;
-      const expectedRevision =
-        typeof fetchedRevision === "number" ? fetchedRevision : item.revision;
-      if (!dataString || expectedRevision === undefined) {
-        console.error("Failed to edit: missing scene data");
+      const full = await utils.scene.getScene.fetch(
+        { id: scene.id },
+        { staleTime: 0 },
+      );
+      // Never rebase stale form fields onto newer drawing data, or vice versa.
+      if (full?.revision !== scene.revision) {
+        toast.error(t("toast.scene.remoteConflict"));
+        await invalidateSceneQueries(scene.id);
+        return;
+      }
+      if (!full.sceneData) {
+        toast.error(t("toast.scene.saveFailed"));
         return;
       }
       const saveResult = await saveSceneMutation.mutateAsync({
-        id: item.id,
+        id: scene.id,
         name: payload.name,
         description: payload.description,
         workspaceId: payload.workspaceId,
-        data: dataString,
+        data: full.sceneData,
         categories: payload.categories,
-        expectedRevision,
+        expectedRevision: scene.revision,
       });
-      if (item.id === currentSceneId) {
-        if (saveResult.revision != null) {
-          updateLastSyncedRevision(saveResult.revision);
-        }
-        if (payload.workspaceId) {
-          updateCurrentWorkspaceId(payload.workspaceId);
-        }
+      if (getCanvasGeneration() === canvasGeneration) {
+        acknowledgeSceneMetadata({
+          id: scene.id,
+          revision: saveResult.revision,
+          workspaceId: payload.workspaceId,
+          rename:
+            payload.name === scene.name
+              ? undefined
+              : { from: scene.name, to: payload.name },
+        });
       }
-      setIsEditOpen(false);
-      await invalidateSceneQueries(item.id);
+      await invalidateSceneQueries(scene.id);
     } catch (err) {
       console.error(err);
       const trpcCode = (err as { data?: { code?: string } })?.data?.code;
       if (trpcCode === "CONFLICT") {
         toast.error(t("toast.scene.remoteConflict"));
+        await invalidateSceneQueries(scene.id);
       } else {
         toast.error(t("toast.scene.saveFailed"));
       }
     }
   };
+
+  const copyPublicLink = useCallback(
+    async (slug: string, newlyPublished = false, toastId?: string | number) => {
+      const url = getPublishedSceneUrl(slug);
+      try {
+        await copyTextToSystemClipboard(url);
+        toast.success(
+          t(
+            newlyPublished ? "publish.toast.published" : "publish.toast.copied",
+          ),
+          { id: toastId },
+        );
+      } catch {
+        toast.warning(t("publish.toast.copyFailed"), {
+          id: toastId,
+          description: <span className="break-all select-all">{url}</span>,
+          duration: 12000,
+        });
+      }
+    },
+    [t],
+  );
 
   // 發布是 client 兩步：公開頁只讀渲染成品，所以先把儲存中的場景載進來、以引擎
   // 渲染淺／深兩份 SVG 並上傳，再帶著成品 key 呼叫 publish。伺服器拒絕沒有成品的
@@ -253,9 +289,18 @@ export const SceneCard = memo(function SceneCard({
     async (e: React.MouseEvent) => {
       e.stopPropagation();
 
+      // Both loaders import the browser-only drawing engine. Keep that
+      // dependency out of dashboard SSR and off the initial list render.
+      if (typeof window === "undefined") return;
+      installExcalidrawAssetPath();
       const toastId = toast.loading(t("publish.toast.preparing"));
       let artifacts: PublishedArtifactsInput;
       try {
+        const [{ loadOwnedSceneForRender }, { renderPublishedArtifacts }] =
+          await Promise.all([
+            import("@/lib/import-data-from-db"),
+            import("@/lib/render-published-artifacts"),
+          ]);
         const snapshot = await loadOwnedSceneForRender(item.id);
         const rendered = await renderPublishedArtifacts(snapshot);
         artifacts = await uploadPublishedArtifacts({
@@ -275,15 +320,7 @@ export const SceneCard = memo(function SceneCard({
           artifacts,
         });
         await invalidateSceneQueries(item.id);
-        await copyTextToSystemClipboard(getPublishedSceneUrl(result.slug));
-        toast.success(
-          t(
-            result.alreadyPublished
-              ? "publish.toast.copied"
-              : "publish.toast.published",
-          ),
-          { id: toastId },
-        );
+        await copyPublicLink(result.slug, !result.alreadyPublished, toastId);
       } catch (error) {
         console.error("Failed to publish scene:", error);
         toast.error(t("publish.toast.failed"), { id: toastId });
@@ -292,6 +329,7 @@ export const SceneCard = memo(function SceneCard({
     [
       item.id,
       publishSceneMutation,
+      copyPublicLink,
       uploadPublishedArtifacts,
       t,
       invalidateSceneQueries,
@@ -306,17 +344,9 @@ export const SceneCard = memo(function SceneCard({
         return;
       }
 
-      try {
-        await copyTextToSystemClipboard(
-          getPublishedSceneUrl(item.publishedSlug),
-        );
-        toast.success(t("publish.toast.copied"));
-      } catch (error) {
-        console.error("Failed to copy public link:", error);
-        toast.error(t("publish.toast.failed"));
-      }
+      await copyPublicLink(item.publishedSlug);
     },
-    [item.publishedSlug, t],
+    [item.publishedSlug, copyPublicLink, t],
   );
 
   const handleOpenPublicLink = useCallback(
@@ -356,13 +386,7 @@ export const SceneCard = memo(function SceneCard({
           id: item.id,
           workspaceId,
         });
-        // 若被移動的場景正在編輯中，同步更新 session 的 workspaceId
-        if (item.id === currentSceneId) {
-          if (result.revision != null) {
-            updateLastSyncedRevision(result.revision);
-          }
-          updateCurrentWorkspaceId(workspaceId);
-        }
+        acknowledgeSceneMetadata({ ...result, workspaceId });
         const targetWorkspace = workspaces.find((ws) => ws.id === workspaceId);
         toast.success(
           t("menu.moveToWorkspace.success", {
@@ -377,9 +401,7 @@ export const SceneCard = memo(function SceneCard({
     },
     [
       item.id,
-      currentSceneId,
-      updateLastSyncedRevision,
-      updateCurrentWorkspaceId,
+      acknowledgeSceneMetadata,
       moveToWorkspaceMutation,
       workspaces,
       t,
@@ -616,17 +638,19 @@ export const SceneCard = memo(function SceneCard({
         </AlertDialog>
       )}
 
-      {isEditOpen && (
+      {edit && (
         <SceneEditDialog
-          open={isEditOpen}
-          onOpenChange={setIsEditOpen}
+          open
+          onOpenChange={(open) => {
+            if (!open) setEdit(null);
+          }}
           initial={{
-            name: item.name,
-            description: item.description,
-            categories: item.categories.map(
+            name: edit.scene.name,
+            description: edit.scene.description,
+            categories: edit.scene.categories.map(
               (categoryItem) => categoryItem.name,
             ),
-            workspaceId: item.workspaceId,
+            workspaceId: edit.scene.workspaceId,
           }}
           onConfirm={handleConfirmEdit}
         />

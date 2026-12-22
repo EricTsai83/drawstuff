@@ -139,7 +139,7 @@ function AppMainMenu({
     [setLastActiveMutation],
   );
 
-  const renameScene = useSceneRename(currentSceneId);
+  const renameScene = useSceneRename();
   const handleCreateNewScene = useCreateNewScene({
     excalidrawAPI,
     handleSetSceneName,
@@ -358,7 +358,7 @@ function AppMainMenu({
         onOpenChange={setRenameOpen}
         onConfirmName={(name) => {
           handleSetSceneName(name);
-          renameScene(name);
+          void renameScene(name);
           setRenameOpen(false);
         }}
       />

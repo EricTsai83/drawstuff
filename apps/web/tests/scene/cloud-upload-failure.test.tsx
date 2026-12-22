@@ -110,8 +110,8 @@ describe("useCloudUpload failure paths", () => {
     },
   );
 
-  it("cleans up the uploaded asset and rolls back the draft when the save throws", async () => {
-    mocks.saveScene.mockRejectedValue(new Error("db down"));
+  it("keeps a possibly committed new scene when the save response is lost", async () => {
+    mocks.saveScene.mockRejectedValue(new Error("response lost"));
     await expect(upload({ mode: "create" })).resolves.toBe(false);
 
     expect(mocks.session.markCurrentSceneDirty).toHaveBeenCalledTimes(1);
@@ -119,7 +119,7 @@ describe("useCloudUpload failure paths", () => {
       sceneId: "scene-new",
       fileKeys: ["key-file-1", "key-file-2"],
     });
-    expect(mocks.deleteScene).toHaveBeenCalledWith({ id: "scene-new" });
+    expect(mocks.deleteScene).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith(
       en["app.cloudUpload.toast.error.upload"],
     );
@@ -129,6 +129,22 @@ describe("useCloudUpload failure paths", () => {
     );
     expect(hook().status).toBe("error");
     expect(mocks.session.syncCurrentScene).not.toHaveBeenCalled();
+  });
+
+  it("can still discard a newly created draft on a definitive rejection", async () => {
+    mocks.saveScene.mockResolvedValue(
+      rejected(APP_ERROR.VALIDATION_FAILED, { message: "bad" }),
+    );
+    await expect(upload({ mode: "create" })).resolves.toBe(false);
+    expect(mocks.deleteScene).toHaveBeenCalledWith({ id: "scene-new" });
+  });
+
+  it("never discards a new scene that another writer has changed", async () => {
+    mocks.saveScene.mockResolvedValue(
+      rejected(APP_ERROR.SCENE_CONFLICT, { message: "updated elsewhere" }),
+    );
+    await expect(upload({ mode: "create" })).resolves.toBe(false);
+    expect(mocks.deleteScene).not.toHaveBeenCalled();
   });
 
   it("does not delete an existing scene when its save is rejected", async () => {
@@ -191,6 +207,21 @@ describe("useCloudUpload failure paths", () => {
     expect(hook().lastConflict).toBeNull();
   });
 
+  it.each([APP_ERROR.SCENE_NOT_FOUND, APP_ERROR.SCENE_CONFLICT])(
+    "does not apply an old %s failure to a replacement canvas",
+    async (error) => {
+      mocks.saveScene.mockImplementationOnce(async () => {
+        mocks.session.currentSceneId = "replacement";
+        return rejected(error);
+      });
+      await expect(upload()).resolves.toBe(false);
+      expect(mocks.session.clearCurrentScene).not.toHaveBeenCalled();
+      expect(mocks.session.markCurrentSceneDirty).not.toHaveBeenCalled();
+      expect(hook().lastConflict).toBeNull();
+      expect(mocks.cleanupSceneAssetUploads).toHaveBeenCalledOnce();
+    },
+  );
+
   it("clears the session and notifies when an existing scene is gone", async () => {
     mocks.saveScene.mockResolvedValue(rejected(APP_ERROR.SCENE_NOT_FOUND));
     await expect(upload()).resolves.toBe(false);
@@ -205,6 +236,25 @@ describe("useCloudUpload failure paths", () => {
       ok: true,
       fileIds: ["file-1", "file-2"],
     });
+    mocks.getCurrentSceneSnapshot.mockReturnValue({
+      elements: ["file-1", "file-2"].map((fileId) => ({
+        id: fileId,
+        type: "image",
+        fileId,
+      })),
+      appState: { name: "Scene" },
+      files: { "file-1": {}, "file-2": {} },
+    });
+    // Both files are stored, so the first pass prepares none of them; the
+    // retry compresses only the one the server reports missing.
+    mocks.prepareSceneDataForExport.mockResolvedValue({
+      compressedSceneData: new Uint8Array([1]),
+      compressedFilesData: [],
+      encryptionKey: null,
+    });
+    mocks.prepareSceneFilesForExport.mockResolvedValue([
+      { id: "file-2", buffer: new Uint8Array([2]) },
+    ]);
     mocks.saveScene
       .mockResolvedValueOnce(
         rejected(APP_ERROR.SCENE_ASSETS_MISSING, {
@@ -216,12 +266,18 @@ describe("useCloudUpload failure paths", () => {
         data: { id: "scene-1", revision: 4, updatedAt: "" },
       });
     await expect(upload()).resolves.toBe(true);
+    expect(mocks.prepareSceneFilesForExport).toHaveBeenCalledTimes(1);
+    const { include } = mocks.prepareSceneFilesForExport.mock.calls[0]?.[2] as {
+      include: (id: string) => boolean;
+    };
+    expect(["file-1", "file-2"].filter(include)).toEqual(["file-2"]);
     expect(mocks.startAssetUpload).toHaveBeenCalledTimes(1);
     expect(mocks.startAssetUpload.mock.calls[0]?.[1]).toMatchObject({
       excalidrawFileId: "file-2",
     });
     expect(mocks.saveScene).toHaveBeenCalledTimes(2);
     expect(mocks.session.syncCurrentScene).toHaveBeenCalledWith({
+      fromCloudSave: true,
       id: "scene-1",
       revision: 4,
       workspaceId: "ws-1",
