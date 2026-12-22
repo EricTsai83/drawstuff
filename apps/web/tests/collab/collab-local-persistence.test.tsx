@@ -105,6 +105,47 @@ describe("local scene persistence under the collaboration lock", () => {
     localStorage.clear();
   });
 
+  it("flushes a pending edit on client navigation without pagehide", () => {
+    act(() => {
+      sceneChange();
+      root?.unmount();
+      root = undefined;
+      expect(saveDataMock).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(400);
+    });
+    expect(saveDataMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a queued draft lock request alive across unmount", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const request = vi.fn(
+      async (_name: string, options: LockOptions, write: () => void) => {
+        await held;
+        if (!options.signal?.aborted) write();
+      },
+    );
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      act(() => {
+        sceneChange();
+        vi.advanceTimersByTime(400);
+        root?.unmount();
+        root = undefined;
+      });
+      expect(saveDataMock).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(1);
+      release();
+      await request.mock.results[0]?.value;
+      expect(saveDataMock).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("flushes only the latest queued change on hide, once across both events", () => {
     const visibility = vi.spyOn(document, "visibilityState", "get");
     try {

@@ -94,9 +94,11 @@ export function useScenePersistence(
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", flushTimer);
-      cancelPendingSave();
+      // Client navigation can unmount the editor without a pagehide.
+      // Let queued lock requests finish under the same ownership checks.
+      flushTimer();
     };
-  }, [cancelPendingSave, flushTimer]);
+  }, [flushTimer]);
 
   // Local flag for synchronous programmatic updates (e.g. handleSetSceneName).
   // Set to true before updateScene, reset immediately after — no timers needed
