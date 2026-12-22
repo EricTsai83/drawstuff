@@ -117,6 +117,7 @@ export function startCollaborationRoomSession(options: {
    */
   canSyncScene: () => boolean;
   onSaveStateChange?: (state: RoomSaveState) => void;
+  onRoomPeersChange?: () => void;
   onConnectionStateChange?: (state: ConnectionState) => void;
   /**
    * Reported on every recovery phase change. This — not the socket state — is
@@ -144,6 +145,7 @@ export function startCollaborationRoomSession(options: {
   const transport = createRelayWebSocketTransport({ url: options.relayUrl });
   const unsubscribe = transport.subscribe({
     onConnectionStateChange: options.onConnectionStateChange,
+    onRoomPeersChange: options.onRoomPeersChange,
   });
 
   // Late-bound on purpose: the store hands decoded assets to the session, and the

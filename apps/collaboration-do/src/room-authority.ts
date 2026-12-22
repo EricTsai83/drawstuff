@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   AUTHORITY_LIMITS,
   contentOperationSchema,
@@ -23,6 +25,14 @@ import { roomIdSchema, type RoomId } from "@drawstuff/collaboration/protocol";
 import type { RoomRole } from "@drawstuff/collaboration/room-auth";
 
 import { DurableWork } from "./durable-work.ts";
+
+// A restriction survives account deletion only for this code's lifetime.
+// Keep the short-lived lookup separate from the plaintext invitation list.
+const restrictionKey = (token: string, email: string) =>
+  createHash("sha256")
+    .update(token)
+    .update(normalizeAccountEmail(email))
+    .digest("hex");
 
 type RoomRow = {
   room_id: string;
@@ -100,6 +110,13 @@ export class RoomAuthority {
       subject TEXT PRIMARY KEY, email_key TEXT NOT NULL,
       lifecycle_version INTEGER NOT NULL CHECK(lifecycle_version>0), last_joined_at INTEGER
     ); CREATE INDEX IF NOT EXISTS authority_members_email ON authority_members(email_key);
+    CREATE TABLE IF NOT EXISTS authority_invite_link (
+      id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('editor','viewer')), expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS authority_link_restrictions (
+      email_digest TEXT PRIMARY KEY, ceiling TEXT NOT NULL CHECK(ceiling IN ('none','viewer'))
+    );
     CREATE TABLE IF NOT EXISTS authority_allowlist (
       email_key TEXT PRIMARY KEY, display_email TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('editor','viewer')),
       created_by TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -202,7 +219,72 @@ export class RoomAuthority {
     return this.access(room, identity.subject, identity.email)?.role;
   }
 
-  management(identity: TrustedIdentity, cursor = "", emailCursor = "") {
+  private activeInvite() {
+    return this.storage.sql
+      .exec<{ token: string; role: "viewer" | "editor"; expiresAt: number }>(
+        "SELECT token, role, expires_at AS expiresAt FROM authority_invite_link WHERE expires_at > ?",
+        Date.now(),
+      )
+      .toArray()[0];
+  }
+
+  // Checked before registration and again inside the serialized join transaction.
+  private invitationRole(identity: TrustedIdentity, token: string | undefined) {
+    if (!token) return;
+    const link = this.activeInvite();
+    if (link?.token !== token) return;
+    const limit = this.storage.sql
+      .exec<{ ceiling: "none" | "viewer" }>(
+        "SELECT ceiling FROM authority_link_restrictions WHERE email_digest=?",
+        restrictionKey(token, identity.email),
+      )
+      .toArray()[0];
+    if (limit?.ceiling === "none") return;
+    return limit?.ceiling ?? link.role;
+  }
+
+  private restrictInvite(email: string, ceiling: "none" | "viewer") {
+    const link = this.activeInvite();
+    if (!link || (ceiling === "viewer" && link.role !== "editor")) return;
+    this.storage.sql.exec(
+      `INSERT INTO authority_link_restrictions VALUES (?, ?)
+       ON CONFLICT(email_digest) DO UPDATE SET ceiling='none' WHERE excluded.ceiling='none'`,
+      restrictionKey(link.token, email),
+      ceiling,
+    );
+  }
+
+  private clearInvite() {
+    this.storage.sql.exec(
+      "DELETE FROM authority_invite_link; DELETE FROM authority_link_restrictions",
+    );
+  }
+
+  private grantEmail(email: string, role: "viewer" | "editor", owner: string) {
+    const key = normalizeAccountEmail(email);
+    const count = this.storage.sql
+      .exec<{ count: number }>(
+        "SELECT count(*) AS count FROM authority_allowlist WHERE email_key!=?",
+        key,
+      )
+      .one().count;
+    if (count >= AUTHORITY_LIMITS.allowlistEntries) throw new Error("capacity");
+    this.storage.sql.exec(
+      "INSERT INTO authority_allowlist VALUES (?,?,?,?,?) ON CONFLICT(email_key) DO UPDATE SET role=excluded.role,display_email=excluded.display_email",
+      key,
+      email,
+      role,
+      owner,
+      Date.now(),
+    );
+  }
+
+  management(
+    identity: TrustedIdentity,
+    cursor = "",
+    emailCursor = "",
+    peopleOnly = false,
+  ) {
     this.authorizeRequest(identity, {
       v: 1,
       roomId: this.roomId,
@@ -215,8 +297,16 @@ export class RoomAuthority {
     const rows = owner
       ? this.storage.sql
           .exec<MemberRow>(
-            "SELECT * FROM authority_members WHERE subject>? ORDER BY subject LIMIT 51",
+            // People pages invitations independently. Exclude every invited account
+            // from the opener page, even those on another invitation page.
+            `SELECT * FROM authority_members m WHERE subject>? AND
+              (?=0 OR subject=? OR (?!='none' AND NOT EXISTS
+                (SELECT 1 FROM authority_allowlist a WHERE a.email_key=m.email_key)))
+              ORDER BY subject LIMIT 51`,
             cursor,
+            Number(peopleOnly),
+            room.owner,
+            room.link_role,
           )
           .toArray()
       : [];
@@ -229,6 +319,9 @@ export class RoomAuthority {
           .toArray()
       : [];
     return {
+      ...(peopleOnly && owner && room.state === "ready"
+        ? { inviteLink: this.activeInvite() ?? null }
+        : {}),
       members: rows.slice(0, 50).map((row) => ({
         userId: row.subject,
         email: row.email_key,
@@ -321,18 +414,24 @@ export class RoomAuthority {
           if (command.action === "join") {
             if (room.state !== "ready") throw new Error("initializing");
             role = this.role(command.actor);
-            if (!role) throw new Error("forbidden");
             if (command.registrationVersion !== command.actor.lifecycleVersion)
               throw new Error("stale-proof");
+            if (!role) {
+              role = this.invitationRole(command.actor, command.inviteToken);
+              if (!role) throw new Error("forbidden");
+              this.grantEmail(command.actor.email, role, room.owner);
+              this.addEmailRows(command.actor.email, subjects, emails);
+            }
             // Records who opened the room and when; never a role (§3).
             const evicted = this.recordMember(command.actor, Date.now());
             if (evicted) subjects.add(evicted);
           } else if (command.action === "leave") {
-            if (
-              room.owner === command.actor.subject ||
-              !this.role(command.actor)
-            )
+            const leavingRole = this.role(command.actor);
+            if (!leavingRole || leavingRole === "owner")
               throw new Error("forbidden");
+            // Leaving cannot undo a downgrade by redeeming the same editor code.
+            if (leavingRole === "viewer")
+              this.restrictInvite(command.actor.email, "viewer");
             this.storage.sql.exec(
               "DELETE FROM authority_allowlist WHERE email_key=?",
               command.actor.email,
@@ -347,7 +446,28 @@ export class RoomAuthority {
             if (room.owner !== command.actor.subject)
               throw new Error("forbidden");
             switch (command.action) {
+              case "set-invite-link": {
+                if (room.state !== "ready") throw new Error("initializing");
+                // Never leave the old bare room URL open alongside a code.
+                if (room.link_role !== "none") {
+                  this.storage.sql.exec(
+                    "UPDATE authority_room SET link_role='none',projection_dirty=1,projection_cursor=NULL",
+                  );
+                  needsFence = true;
+                }
+                this.clearInvite();
+                if (command.linkRole !== "none") {
+                  this.storage.sql.exec(
+                    "INSERT INTO authority_invite_link VALUES (1,?,?,?)",
+                    crypto.randomUUID(),
+                    command.linkRole,
+                    Date.now() + AUTHORITY_LIMITS.inviteLinkTtlMs,
+                  );
+                }
+                break;
+              }
               case "set-link-role":
+                if (this.activeInvite()) throw new Error("forbidden");
                 if (command.linkRole === room.link_role) break;
                 this.storage.sql.exec(
                   "UPDATE authority_room SET link_role=?,projection_dirty=1,projection_cursor=NULL",
@@ -369,32 +489,24 @@ export class RoomAuthority {
                 break;
               case "allow-email": {
                 const key = normalizeAccountEmail(command.email);
-                const count = this.storage.sql
-                  .exec<{ count: number }>(
-                    "SELECT count(*) AS count FROM authority_allowlist WHERE email_key!=?",
-                    key,
-                  )
-                  .one().count;
-                if (count >= AUTHORITY_LIMITS.allowlistEntries)
-                  throw new Error("capacity");
-                // Only a downgrade can take write access away.
                 needsFence =
                   this.invitation(key)?.role === "editor" &&
                   command.role === "viewer";
-                this.storage.sql.exec(
-                  "INSERT INTO authority_allowlist VALUES (?,?,?,?,?) ON CONFLICT(email_key) DO UPDATE SET role=excluded.role,display_email=excluded.display_email",
-                  key,
-                  command.email,
-                  command.role,
-                  command.actor.subject,
-                  Date.now(),
-                );
+                this.grantEmail(command.email, command.role, room.owner);
+                // A direct grant supersedes any prior removal for this code.
+                const link = this.activeInvite();
+                if (link)
+                  this.storage.sql.exec(
+                    "DELETE FROM authority_link_restrictions WHERE email_digest=?",
+                    restrictionKey(link.token, key),
+                  );
                 this.addEmailRows(key, subjects, emails);
                 break;
               }
               case "remove-email": {
                 const key = normalizeAccountEmail(command.email);
-                // Removal deletes the row; re-inviting restores access (D3).
+                // A removed member cannot undo the owner's decision with the same link.
+                if (this.invitation(key)) this.restrictInvite(key, "none");
                 this.storage.sql.exec(
                   "DELETE FROM authority_allowlist WHERE email_key=?",
                   key,
@@ -513,6 +625,13 @@ export class RoomAuthority {
     if (
       (request.action === "get-state" || request.action === "get-management") &&
       room.owner === identity.subject
+    )
+      return;
+    if (
+      request.action === "join" &&
+      room.state === "ready" &&
+      !room.denied &&
+      this.invitationRole(identity, request.inviteToken)
     )
       return;
     if (
@@ -857,19 +976,16 @@ export class RoomAuthority {
       () => {
         const emailKey =
           email === undefined ? undefined : normalizeAccountEmail(email);
-        const invited =
-          emailKey !== undefined &&
-          this.storage.sql
-            .exec(
-              "SELECT 1 FROM authority_allowlist WHERE email_key=?",
-              emailKey,
-            )
-            .toArray().length > 0;
-        if (invited)
+        const invited = emailKey !== undefined && this.invitation(emailKey);
+        if (invited) {
+          // Retirement withdraws grants, but cannot undo a removal or downgrade.
+          if (invited.role === "viewer")
+            this.restrictInvite(emailKey, "viewer");
           this.storage.sql.exec(
             "DELETE FROM authority_allowlist WHERE email_key=?",
             emailKey,
           );
+        }
         const prior = this.storage.sql
           .exec<{ version: number }>(
             "SELECT version FROM authority_retired_subjects WHERE subject=?",
@@ -1099,7 +1215,13 @@ export class RoomAuthority {
       )
       .one().at;
     const room = this.state();
+    const link = this.storage.sql
+      .exec<{ expires_at: number }>(
+        "SELECT expires_at FROM authority_invite_link",
+      )
+      .toArray()[0];
     const at = Math.min(
+      link?.expires_at ?? Infinity,
       this.initializationDeadline() ?? Infinity,
       retained ?? Infinity,
       // A full projection queue frees up only as its own jobs deliver, and
@@ -1310,6 +1432,15 @@ export class RoomAuthority {
           Date.now() - AUTHORITY_LIMITS.resultRetentionMs,
         );
         const room = this.state();
+        if (
+          this.storage.sql
+            .exec(
+              "SELECT 1 FROM authority_invite_link WHERE expires_at<=?",
+              Date.now(),
+            )
+            .toArray().length
+        )
+          this.clearInvite();
         if (
           room?.state !== "initializing" ||
           room.initialization_deadline > Date.now()

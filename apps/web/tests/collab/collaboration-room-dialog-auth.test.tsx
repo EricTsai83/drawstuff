@@ -457,7 +457,7 @@ describe("collaboration room creation", () => {
     expect(createMutate).not.toHaveBeenCalled();
     expect(roomGetUseQuery).toHaveBeenCalledWith(
       { roomId: "room-from-link" },
-      { enabled: false },
+      expect.objectContaining({ enabled: false }),
     );
   });
 
@@ -544,6 +544,7 @@ describe("share room dialog", () => {
     state: "ready",
     role: "owner",
     linkRole: "none",
+    inviteLink: null,
     sceneId: null,
     label: "",
     nextCursor: null,
@@ -644,14 +645,127 @@ describe("share room dialog", () => {
     return input;
   };
 
-  it("shares a plain link with no fragment", () => {
+  it("keeps management usable while the Worker still serves the old response", () => {
+    roomGetUseQuery.mockReturnValue(managed({ inviteLink: undefined }));
+    renderDialog({ isAuthenticated: true, roomId: "room-a" });
+    expect(buttonWith(container!, "Create link")).toBeUndefined();
+    expect(people()).toHaveLength(4);
+  });
+
+  it.each(["Create link", "Revoke link"])(
+    "requires confirmation before disabling old access via %s",
+    async (label) => {
+      roomGetUseQuery.mockReturnValue(managed({ linkRole: "editor" }));
+      renderDialog({ isAuthenticated: true, roomId: "room-a" });
+      await act(async () => button(label).click());
+      expect(executeMutate).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[role="alertdialog"]')?.textContent,
+      ).toContain("old");
+      await confirm(label);
+      expect(executeMutate.mock.calls[0]?.[0]).toMatchObject({
+        action: "set-invite-link",
+        linkRole: label === "Create link" ? "viewer" : "none",
+      });
+    },
+  );
+
+  it("creates a viewer invitation by default and never copies a bare URL as an invitation", async () => {
     roomGetUseQuery.mockReturnValue(managed());
     renderDialog({ isAuthenticated: true, roomId: "room-a" });
-    const link =
-      container!.querySelector<HTMLInputElement>("#collab-room-link")!.value;
-    expect(new URL(link).searchParams.get("collab-room")).toBe("room-a");
-    expect(link).not.toContain("#");
-    expect(container!.textContent).not.toMatch(/\bkey\b|complete link/i);
+    expect(container!.querySelector("#collab-room-link")).toBeNull();
+    expect(container!.textContent).toContain("7 days");
+    await act(async () => button("Create link").click());
+    expect(executeMutate.mock.calls[0]?.[0]).toMatchObject({
+      action: "set-invite-link",
+      roomId: "room-a",
+      linkRole: "viewer",
+    });
+  });
+
+  it.each([
+    ["Regenerate link", "editor"],
+    ["Revoke link", "none"],
+  ])(
+    "shares only the active invitation and supports %s",
+    async (buttonName, role) => {
+      const token = crypto.randomUUID();
+      roomGetUseQuery.mockReturnValue(
+        managed({
+          inviteLink: { token, role: "editor", expiresAt: Date.now() + 60000 },
+        }),
+      );
+      renderDialog({ isAuthenticated: true, roomId: "room-a" });
+      const link = new URL(
+        container!.querySelector<HTMLInputElement>("#collab-room-link")!.value,
+      );
+      expect(link.searchParams.get("collab-room")).toBe("room-a");
+      expect(link.hash).toBe("#invite=" + token);
+      await act(async () => button(buttonName).click());
+      if (buttonName === "Regenerate link")
+        expect(document.body.textContent).toContain(
+          "People you removed can rejoin",
+        );
+      expect(executeMutate).not.toHaveBeenCalled();
+      await confirm("Cancel");
+      expect(executeMutate).not.toHaveBeenCalled();
+      await act(async () => button(buttonName).click());
+      await confirm(buttonName);
+      expect(executeMutate.mock.calls[0]?.[0]).toMatchObject({
+        action: "set-invite-link",
+        roomId: "room-a",
+        linkRole: role,
+      });
+    },
+  );
+
+  it("manages a joined member in the same list as email invitations", async () => {
+    roomGetUseQuery.mockReturnValue(managed());
+    renderDialog({ isAuthenticated: true, roomId: "room-a" });
+    expect(
+      people().filter((row) => row.textContent?.includes("Amy@example.com")),
+    ).toHaveLength(1);
+    await menuItem("Actions for Amy@example.com", "Remove member");
+    expect(executeMutate.mock.calls[0]?.[0]).toMatchObject({
+      action: "remove-email",
+      email: "Amy@example.com",
+    });
+  });
+
+  it("keeps the previous page only for the same signed-in viewer and room", () => {
+    const first = managed({
+      nextEmailCursor: "next@example.com",
+      label: "Renamed room",
+    });
+    const owner = {
+      isAuthenticated: true,
+      roomId: "room-a",
+      authIdentity: "owner",
+    };
+    roomGetUseQuery.mockReturnValue(first);
+    renderDialog(owner);
+    const previous = roomGetUseQuery.mock.lastCall![1] as {
+      meta: { viewerId: string };
+    };
+    expect(previous.meta.viewerId).toBe("owner");
+    const placeholder = () => {
+      const options = roomGetUseQuery.mock.lastCall![1] as {
+        placeholderData: (
+          data: typeof first,
+          query: typeof previous,
+        ) => unknown;
+      };
+      return options.placeholderData(first, previous);
+    };
+    act(() => button("Next page").click());
+    expect(placeholder()).toBe(first);
+    renderDialog({ ...owner, authIdentity: "other" });
+    expect(placeholder()).toBeUndefined();
+    expect(roomGetUseQuery.mock.lastCall![0]).toMatchObject({
+      emailCursor: undefined,
+    });
+    renderDialog({ ...owner, roomId: "room-b" });
+    expect(placeholder()).toBeUndefined();
   });
 
   it("never sends one room's member page cursor for another room", () => {
@@ -671,13 +785,15 @@ describe("share room dialog", () => {
     expect(roomGetUseQuery).toHaveBeenCalled();
   });
 
-  it("changes general access with set-link-role", async () => {
+  it("creates an editor link only on confirmation", async () => {
     roomGetUseQuery.mockReturnValue(managed());
     renderDialog({ isAuthenticated: true, roomId: "room-a" });
-    await choose("Who can join with the link", "editor");
+    await choose("Role for new link", "editor");
+    expect(executeMutate).not.toHaveBeenCalled();
+    await act(async () => button("Create link").click());
     await vi.waitFor(() => expect(executeMutate).toHaveBeenCalled());
     expect(executeMutate.mock.calls[0]?.[0]).toMatchObject({
-      action: "set-link-role",
+      action: "set-invite-link",
       roomId: "room-a",
       linkRole: "editor",
     });
@@ -953,7 +1069,7 @@ describe("share room dialog", () => {
     );
   });
 
-  it("shows the general access being applied until Room answers", async () => {
+  it("disables creating a second link until Room answers", async () => {
     roomGetUseQuery.mockReturnValue(managed());
     let release: (() => void) | undefined;
     executeMutate.mockImplementationOnce(
@@ -970,11 +1086,12 @@ describe("share room dialog", () => {
         }),
     );
     renderDialog({ isAuthenticated: true, roomId: "room-a" });
-    await choose("Who can join with the link", "viewer");
+    await act(async () => button("Create link").click());
     const select = container!.querySelector<HTMLSelectElement>(
-      'select[aria-label="Who can join with the link"]',
+      'select[aria-label="Role for new link"]',
     )!;
     expect(select.value).toBe("viewer");
+    expect(select.disabled).toBe(true);
     await act(async () => release?.());
     await vi.waitFor(() => expect(roomGetInvalidate).toHaveBeenCalled());
   });
@@ -991,15 +1108,13 @@ describe("share room dialog", () => {
     );
   });
 
-  it("shows role and link-access labels, not their raw values", () => {
+  it("shows member and invitation role labels, not their raw values", () => {
     roomGetUseQuery.mockReturnValue(managed());
     renderDialog({ isAuthenticated: true, roomId: "room-a" });
     const values = Array.from(
       container!.querySelectorAll('[data-slot="select-value"]'),
     ).map((value) => value.textContent);
-    expect(values).toEqual(
-      expect.arrayContaining(["Invited people only", "View only", "Can edit"]),
-    );
+    expect(values).toEqual(expect.arrayContaining(["View only", "Can edit"]));
     expect(values).not.toContain("none");
     expect(values).not.toContain("viewer");
   });
@@ -1089,7 +1204,7 @@ describe("no-access screen", () => {
     // The room's management data is not requested for a refused account.
     expect(roomGetUseQuery).toHaveBeenLastCalledWith(
       { roomId: "room-a" },
-      { enabled: false },
+      expect.objectContaining({ enabled: false }),
     );
     expect(container!.querySelector("input")).toBeNull();
     expect(container!.querySelector("form")).toBeNull();
@@ -1181,7 +1296,7 @@ describe("no-access screen", () => {
     expect(onRoomIdChange).toHaveBeenCalledWith(null);
   });
 
-  it("keeps the share view for other failures", () => {
+  it("withholds room actions until the viewer role is known", () => {
     roomGetUseQuery.mockReturnValue(null);
     renderDialog({
       isAuthenticated: true,
@@ -1191,6 +1306,7 @@ describe("no-access screen", () => {
       errorMessage: "The connection stopped because of a protocol error.",
     });
     expect(container!.textContent).toContain("protocol error");
-    expect(container!.querySelector("#collab-room-link")).not.toBeNull();
+    expect(container!.querySelector("#collab-room-link")).toBeNull();
+    expect(buttonWith(container!, "Leave room")).toBeUndefined();
   });
 });

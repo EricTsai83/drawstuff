@@ -115,6 +115,124 @@ function memberRow(state: DurableObjectState, subject: string) {
 }
 
 describe("persistent Room authority foundation", () => {
+  it.each(["removed", "downgraded"])(
+    "keeps a %s email restricted after account deletion until rotation",
+    async (restriction) => {
+      const { roomId, stub } = fixture();
+      await runInDurableObject(stub, async (_instance, state) => {
+        const a = await readyAuthority(state, roomId, "none");
+        const rotate = () =>
+          send(a, { action: "set-invite-link", linkRole: "editor" });
+        const redeem = (actor: TrustedIdentity) =>
+          send(a, {
+            action: "join",
+            actor,
+            registrationVersion: actor.lifecycleVersion,
+            inviteToken: a.management(owner, "", "", true).inviteLink!.token,
+          });
+        await rotate();
+        await redeem(guest);
+        if (restriction === "removed")
+          await send(a, { action: "remove-email", email: guest.email });
+        else
+          await send(a, {
+            action: "allow-email",
+            email: guest.email,
+            role: "viewer",
+          });
+        await a.retireSubject(guest.subject, 2, guest.email.toUpperCase());
+        const replacement = { ...guest, subject: "new-account" };
+        expect(a.role(replacement)).toBeUndefined();
+        if (restriction === "removed")
+          await expect(redeem(replacement)).rejects.toThrow("forbidden");
+        else {
+          await redeem(replacement);
+          expect(a.role(replacement)).toBe("viewer");
+          await send(a, { action: "leave", actor: replacement });
+        }
+        expect(
+          JSON.stringify(
+            state.storage.sql
+              .exec("SELECT * FROM authority_link_restrictions")
+              .toArray(),
+          ),
+        ).not.toContain(guest.email);
+        await rotate();
+        await redeem(replacement);
+        expect(a.role(replacement)).toBe("editor");
+      });
+    },
+  );
+
+  it("keeps a viewer downgrade through leaving and reusing the same editor link", async () => {
+    const { roomId, stub } = fixture();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const a = await readyAuthority(state, roomId, "none");
+      await send(a, { action: "set-invite-link", linkRole: "editor" });
+      const redeem = () =>
+        send(a, {
+          action: "join",
+          actor: guest,
+          registrationVersion: 1,
+          inviteToken: a.management(owner, "", "", true).inviteLink!.token,
+        });
+      await redeem();
+      await send(a, {
+        action: "allow-email",
+        email: guest.email,
+        role: "viewer",
+      });
+      await send(a, { action: "leave", actor: guest });
+      expect(a.role(guest)).toBeUndefined();
+      await redeem();
+      expect(a.role(guest)).toBe("viewer");
+      await send(a, { action: "leave", actor: guest });
+      await send(a, { action: "set-invite-link", linkRole: "editor" });
+      await redeem();
+      expect(a.role(guest)).toBe("editor");
+    });
+  });
+
+  it("closes legacy URL access on migration without changing individual grants", async () => {
+    const { roomId, stub } = fixture();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const a = await readyAuthority(state, roomId, "editor");
+      const visitor = {
+        ...guest,
+        subject: "visitor",
+        email: "visitor@example.com",
+      };
+      await join(a, visitor);
+      await send(a, {
+        action: "allow-email",
+        email: guest.email,
+        role: "viewer",
+      });
+      expect(a.role(guest)).toBe("editor");
+      const epoch = a.state()!.authority_epoch;
+      const result = await send(a, {
+        action: "set-invite-link",
+        linkRole: "editor",
+      });
+      expect(result.authorityEpoch).toBe(epoch + 1);
+      expect(a.role(guest)).toBe("viewer");
+      expect(a.role(visitor)).toBeUndefined();
+      await expect(join(a, visitor)).rejects.toThrow("forbidden");
+      const inviteToken = a.management(owner, "", "", true).inviteLink!.token;
+      await send(a, {
+        action: "join",
+        actor: visitor,
+        registrationVersion: 1,
+        inviteToken,
+      });
+      await send(a, { action: "set-invite-link", linkRole: "none" });
+      expect(a.role(visitor)).toBe("editor");
+      expect(
+        queuedProjections(state).members.get(visitor.subject),
+      ).toMatchObject({ access: "invited", role: "editor" });
+    });
+  });
+
   it("bounds management pages independently and hides owner-only metadata", async () => {
     const { roomId, stub, command } = fixture();
     await runInDurableObject(stub, async (_instance, state) => {

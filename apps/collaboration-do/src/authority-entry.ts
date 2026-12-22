@@ -107,6 +107,7 @@ export async function applyAuthorityEntry(
                 identity,
                 request.cursor,
                 request.emailCursor,
+                request.peopleOnly,
               )
             : {}),
           roomId: authority.roomId,

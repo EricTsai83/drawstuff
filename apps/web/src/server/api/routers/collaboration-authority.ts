@@ -100,6 +100,13 @@ export const collaborationAuthorityRouter = createTRPCRouter({
     .input(authorityRequestSchema)
     .mutation(async ({ ctx, input }) => {
       const config = await configured();
+      // Legacy bare-URL access may be closed, never enabled from the web.
+      if (
+        (input.action === "create" || input.action === "set-link-role") &&
+        input.linkRole !== "none"
+      ) {
+        throw new TRPCError({ code: "BAD_REQUEST" });
+      }
       if (input.action === "create") {
         try {
           await assertWithinQuota(ctx.db, ctx.auth.user.id, "activeRooms", 1);

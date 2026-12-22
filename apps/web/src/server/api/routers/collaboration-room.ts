@@ -22,11 +22,16 @@ export const collaborationRoomRouter = createTRPCRouter({
     .input(
       z.strictObject({
         roomId: roomIdSchema,
+        // Part of the query key to isolate owner-only data across account changes.
+        viewerId: z.string().optional(),
         cursor: z.string().min(1).max(128).optional(),
         emailCursor: emailKeySchema.optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
+      if (input.viewerId !== undefined && input.viewerId !== ctx.auth.user.id) {
+        throw new TRPCError({ code: "FORBIDDEN" });
+      }
       if (
         (await collaborationRoomsDisabled()) ||
         !env.COLLAB_IDENTITY_SECRET ||

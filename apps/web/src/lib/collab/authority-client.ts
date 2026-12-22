@@ -7,6 +7,8 @@ import {
 } from "@drawstuff/collaboration/authority";
 import type { RoomId } from "@drawstuff/collaboration/protocol";
 
+import { pendingRoomInvite, clearRoomInvite } from "./room-link";
+
 export type AuthorityApi = {
   execute: (request: AuthorityRequest) => Promise<unknown>;
   identity: (input: { roomId: RoomId }) => Promise<{
@@ -48,7 +50,7 @@ export async function readAuthorityState(
 
 /** Display metadata never becomes a role-bearing token: the socket grants its current Room role. */
 export function createAuthorityRoomBackend(api: AuthorityApi) {
-  const getRoom = async ({ roomId }: { roomId: RoomId }) => {
+  const readReadyRoom = async (roomId: RoomId) => {
     const state = await readAuthorityState(api, roomId);
     if (state.state !== "ready") throw new AuthorityRoomError(state.state);
     return {
@@ -58,11 +60,31 @@ export function createAuthorityRoomBackend(api: AuthorityApi) {
       label: state.label,
     };
   };
+  const getRoom = async ({ roomId }: { roomId: RoomId }) => {
+    const inviteToken = pendingRoomInvite(roomId);
+    if (inviteToken) {
+      // Redeem before metadata, snapshot or socket access. Reconnects use
+      // ordinary membership and never replay the invitation.
+      await createAuthorityOperation(api, {
+        ...authorityEnvelope(roomId),
+        action: "join",
+        inviteToken,
+      })();
+      clearRoomInvite(roomId, inviteToken);
+    }
+    return readReadyRoom(roomId);
+  };
   return {
     getRoom,
-    async joinRoom(input: { roomId: RoomId }) {
-      const state = await readAuthorityState(api, input.roomId);
-      if (state.state !== "ready") throw new AuthorityRoomError(state.state);
+    async joinRoom(input: {
+      roomId: RoomId;
+      initialRoom?: Awaited<ReturnType<typeof getRoom>>;
+    }) {
+      // Bootstrap just read this state. Reconnects always ask Room again.
+      const state =
+        input.initialRoom?.roomId === input.roomId
+          ? input.initialRoom
+          : await readReadyRoom(input.roomId);
       const room = {
         roomId: state.roomId,
         sceneId: state.sceneId,

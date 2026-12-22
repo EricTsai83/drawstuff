@@ -54,8 +54,12 @@ export function TRPCReactProvider(props: { children: React.ReactNode }) {
       links: [
         loggerLink({
           enabled: (op) =>
-            process.env.NODE_ENV === "development" ||
-            (op.direction === "down" && op.result instanceof Error),
+            (process.env.NODE_ENV === "development" ||
+              (op.direction === "down" && op.result instanceof Error)) &&
+            // Invitation codes may occur in the join input or owner management result.
+            "path" in op &&
+            op.path !== "collaborationAuthority.execute" &&
+            op.path !== "collaborationRoom.get",
         }),
         transport(),
       ],

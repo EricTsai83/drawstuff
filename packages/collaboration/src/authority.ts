@@ -16,8 +16,9 @@ import {
  * Room authority contract. Metadata only: neither proofs nor durable jobs carry
  * scene content.
  *
- * Access follows the Google Docs model. A role is never stored; Room computes
- * it on every check from three inputs:
+ * Redeeming an invite code adds the verified email to the invitation list.
+ * General access is retained for legacy rooms until their owner switches to
+ * invitation codes. Room computes the effective role on each check:
  *
  * 1. an ended room grants nothing;
  * 2. the owner is `owner`;
@@ -34,6 +35,7 @@ export const inviteEmailSchema = z.string().trim().pipe(z.email().max(254));
 export const AUTHORITY_CONTRACT_VERSION = 1;
 export const AUTHORITY_LIMITS = {
   externalTimeoutMs: 15_000,
+  inviteLinkTtlMs: 7 * 24 * 60 * 60_000,
   operationTtlMs: 60_000,
   initializationTtlMs: 15 * 60_000,
   resultRetentionMs: 24 * 60 * 60_000,
@@ -111,11 +113,17 @@ export const roomCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...envelope,
     action: z.literal("join"),
+    inviteToken: z.uuidv4().optional(),
     registrationVersion: authorityVersionSchema,
   }),
   z.strictObject({
     ...envelope,
     action: z.literal("set-link-role"),
+    linkRole: linkRoleSchema,
+  }),
+  z.strictObject({
+    ...envelope,
+    action: z.literal("set-invite-link"),
     linkRole: linkRoleSchema,
   }),
   /** Owner only. Renames the room for everyone's list and label. */
@@ -155,6 +163,7 @@ const [
   createCommand,
   joinCommand,
   setLinkRoleCommand,
+  setInviteLinkCommand,
   setLabelCommand,
   allowEmailCommand,
   removeEmailCommand,
@@ -168,6 +177,7 @@ export const authorityRequestSchema = z.discriminatedUnion("action", [
   createCommand.omit({ actor: true }),
   joinCommand.omit({ actor: true, registrationVersion: true }),
   setLinkRoleCommand.omit({ actor: true }),
+  setInviteLinkCommand.omit({ actor: true }),
   setLabelCommand.omit({ actor: true }),
   allowEmailCommand.omit({ actor: true }),
   removeEmailCommand.omit({ actor: true }),
@@ -179,6 +189,7 @@ export const authorityRequestSchema = z.discriminatedUnion("action", [
     .strictObject({
       ...envelope,
       action: z.literal("get-management"),
+      peopleOnly: z.boolean().optional(),
       cursor: subjectSchema.optional(),
       emailCursor: emailKeySchema.optional(),
     })
@@ -191,6 +202,8 @@ export const authorityRequestSchema = z.discriminatedUnion("action", [
     .omit({ actor: true }),
 ]);
 export type AuthorityRequest = z.infer<typeof authorityRequestSchema>;
+// An older Gateway ignores the header and still serves the original management contract.
+export const INVITE_LINK_HEADER = "x-drawstuff-invite-links";
 export const AUTHORITY_GATEWAY_PATH = "/v1/authority";
 export const authoritySocketPath = (roomId: string): string =>
   `/v1/rooms/${roomIdSchema.parse(roomId)}/socket`;
@@ -209,7 +222,16 @@ export const authorityStateSchema = z.strictObject({
   authorityEpoch: authorityVersionSchema,
   initializationDeadline: z.int().positive(),
 });
-export const authorityManagementSchema = authorityStateSchema.extend({
+export const authorityManagementSchema = z.object({
+  ...authorityStateSchema.shape,
+  /** Owner only. Null means supported but inactive, absent means legacy or not owner. */
+  inviteLink: z
+    .strictObject({
+      token: z.uuidv4(),
+      role: memberRoleSchema,
+      expiresAt: z.int().positive(),
+    })
+    .nullish(),
   /** Everyone who has opened the room, with the role they have right now (`null`: none). */
   members: z
     .array(

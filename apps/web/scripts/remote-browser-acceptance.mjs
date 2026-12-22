@@ -627,13 +627,16 @@ try {
     await ownerPage
       .getByRole("button", { name: "Start collaboration" })
       .click();
-    await ownerPage.locator("#collab-room-link").waitFor({ timeout: 60000 });
     await ownerPage
-      .getByRole("combobox", { name: "Who can join with the link" })
+      .getByRole("button", { name: "Create link" })
+      .waitFor({ timeout: 60000 });
+    await ownerPage
+      .getByRole("combobox", { name: "Role for new link" })
       .click();
     await ownerPage
-      .getByRole("option", { name: "Anyone with the link can edit" })
+      .getByRole("option", { name: "Can edit", exact: true })
       .click();
+    await ownerPage.getByRole("button", { name: "Create link" }).click();
     roomLink = await ownerPage.locator("#collab-room-link").inputValue();
     await ownerPage.keyboard.press("Escape");
     return { status: await waitForStatus(ownerPage, /^Collaborating/) };
@@ -659,10 +662,9 @@ try {
   });
 
   await step(guestPage, "guest-joins-and-sees-content", async () => {
-    await openCanvas(
-      guestPage,
-      new URL(roomLink).pathname + new URL(roomLink).search,
-    );
+    const invite = new URL(roomLink);
+    assert(invite.hash.startsWith("#invite="));
+    await openCanvas(guestPage, invite.pathname + invite.search + invite.hash);
     await waitForStatus(guestPage, /^Collaborating/);
     const ownerView = await roomElements(ownerPage, roomName);
     let guestView;
@@ -882,12 +884,18 @@ try {
 
   await step(guestPage, "revoked-guest-loses-access", async () => {
     await quickAction(ownerPage, /^Collaborating/);
+    await ownerPage.getByRole("button", { name: "Revoke link" }).click();
     await ownerPage
-      .getByRole("combobox", { name: "Who can join with the link" })
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Revoke link" })
       .click();
+    await ownerPage.getByRole("button", { name: "Create link" }).waitFor();
+    await guestPage.reload();
+    await waitForStatus(guestPage, /^Collaborating/);
     await ownerPage
-      .getByRole("option", { name: "Invited people only" })
+      .getByRole("button", { name: "Actions for " + guest.email })
       .click();
+    await ownerPage.getByRole("menuitem", { name: "Remove member" }).click();
     await ownerPage.keyboard.press("Escape");
     await guestPage
       .getByText(

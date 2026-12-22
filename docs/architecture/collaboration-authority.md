@@ -10,14 +10,26 @@
 
 Room Durable Object（`CollaborationRoomV2`）的 SQLite 是房間權限唯一權威；PostgreSQL 保存明文快照、附件記錄、儲存屏障與列表投影。列表投影不是授權來源。房間不做端對端加密：與「我的場景」相同，以登入與權限保護，傳輸由 WSS／HTTPS 加密。Identity proof 只證明身分（subject、已驗證 email、lifecycle version），不授予角色；受控入口必須檢查當前 Room 權限與 lifecycle 登記。
 
-角色不儲存，每次檢查依序計算（Google 文件模式）：
+### 邀請連結
+
+擁有者可用 `set-invite-link` 建立或重新產生連結。每個房間同時只有一組有效邀請碼，由 Room 隨機產生，預設角色為 viewer，可選 editor。自建立起 7 天內可重複使用，受房間既有的 200 筆邀請名單上限約束。傳入 `none` 即撤銷。舊房間原本的公開存取權保留至擁有者第一次建立或撤銷邀請連結，切換時會關閉一般存取權並執行 storage fence。Web 不再開放啟用一般存取權。
+
+連結格式為 `?collab-room=<id>#invite=<uuid>`。只有擁有者的管理查詢會收到有效邀請碼。Google 登入前將邀請碼暫存在該分頁的 sessionStorage，限同一房間、同一次登入回呼的隨機識別碼（`collab-resume`）且 15 分鐘內有效。一般房間網址不會兌換先前未完成的登入。若瀏覽器禁止暫存，登入後須重新開啟邀請連結。登入後先送出帶碼的 `join`，成功後清除邀請碼，再以成員身分讀取房間。Room 在 lifecycle 登記前後及寫入時檢查邀請。首次成功加入時，將已驗證的 email 和角色寫入邀請名單，並一併更新開啟紀錄與投影。已具權限的帳號維持原角色。重新產生、撤銷或過期不改變已授予的個別權限。
+
+擁有者移除成員時，該 email 不可再使用當前邀請碼。重新產生連結或直接邀請可恢復存取權。自行離開者可透過仍有效的連結再次加入。Viewer 離開後使用同一組 editor 連結最多仍為 viewer，避免繞過擁有者的降權。刪除帳號會撤回個別授權。同信箱重新註冊仍受舊碼的移除與降權限制，限制表只保存依該碼和正規化信箱計算的摘要與權限上限。直接重新邀請會清除該 email 的移除限制，舊碼的限制在換碼、撤銷或到期後清除。
+
+部署時建議 Worker 先上線，回滾先回退 Web。新版 Web 使用 `x-drawstuff-invite-links: 1` 請求新版管理回應。舊 Worker 忽略此標頭，Web 收不到 `inviteLink` 欄位時不開放產生連結。新 Worker 對舊 Web 保留原回應格式。兩端都更新後才能建立及兌換新邀請，回滾期間請保留已寄出的連結，待新版恢復後再開啟。
+
+### 權限檢查
+
+每次檢查依序計算有效角色：
 
 1. 房間已結束或已被拒絕 → 無權限；initializing 房間只有 owner 可進。
 2. 擁有者 → `owner`。
 3. 在邀請名單上的 email → 邀請角色與一般存取權角色取較高者。
 4. 一般存取權（`linkRole`）為 `viewer`／`editor` → 該角色；`none` → 無權限。
 
-`join` 只記錄誰開啟過（subject、email、lifecycle version、`last_joined_at`），供列表與「已加入」顯示，從不寫入角色。Room 指令：`create`、`join`、`set-link-role`、`set-label`、`allow-email`、`remove-email`、`complete-initialization`、`cancel-initialization`、`end-room`、`leave`。`remove-email` 刪除該邀請列（不留「已移除」狀態，重新邀請即恢復；一般存取權開放時對方仍可用連結進入），且不需 adapter 註冊，web 暫時不可用時仍能收回權限。`leave` 刪除自己的邀請列與開啟紀錄，也用來從「透過連結開啟過的」列表手動移除。`set-label` 只限擁有者，改名不影響權限、不推進 storage epoch；新名稱隨擁有者的帳號投影寫入 Neon 的房間列，其他人的列表與編輯器標籤讀同一列。
+未帶邀請碼的 `join` 只記錄誰開啟過（subject、email、lifecycle version、`last_joined_at`），供列表與「已加入」顯示，從不寫入角色。Room 指令：`create`、`join`、`set-invite-link`、舊版 `set-link-role`、`set-label`、`allow-email`、`remove-email`、`complete-initialization`、`cancel-initialization`、`end-room`、`leave`。`remove-email` 刪除該邀請列（舊版一般存取權開放時對方仍可用連結進入），且不需 adapter 註冊，web 暫時不可用時仍能收回權限。`leave` 刪除自己的邀請列與開啟紀錄，也用來從「透過連結開啟過的」列表手動移除。`set-label` 只限擁有者，改名不影響權限、不推進 storage epoch；新名稱隨擁有者的帳號投影寫入 Neon 的房間列，其他人的列表與編輯器標籤讀同一列。
 
 權限變動後線上連線立即重算：失去存取權以 `membershipRevoked` 關閉，仍有存取但角色改變以 `roleChanged`（4015，client 重連取得新角色）關閉，房間結束以 `roomEnded` 關閉。
 

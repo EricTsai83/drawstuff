@@ -88,6 +88,12 @@ describe("Room-authorized management reads", () => {
     );
     expect(fake.identity).not.toHaveBeenCalled();
   });
+  it("does not fill a different account's cache with owner data", async () => {
+    await expect(
+      caller().get({ roomId: "room-panel", viewerId: "other" }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(fake.gateway).not.toHaveBeenCalled();
+  });
   it("uses a fresh session identity and the Room even while initializing", async () => {
     expect(await caller().get({ roomId: "room-panel" })).toEqual({
       ...state,
