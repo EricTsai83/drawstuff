@@ -457,6 +457,9 @@ export function useSvgPanZoom({
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      // A click in selection mode starts a fresh gesture too, even when
+      // there is no pointer to track for panning.
+      if (pointersRef.current.size === 0) panDistanceRef.current = 0;
       if (!panEnabled && event.pointerType !== "touch") return;
       if (event.pointerType === "mouse" && event.button !== 0) return;
 
@@ -467,7 +470,6 @@ export function useSvgPanZoom({
       );
       pinchDistanceRef.current = null;
       pinchMidpointRef.current = null;
-      panDistanceRef.current = 0;
     },
     [panEnabled, setGestureActive, toViewportPoint],
   );
@@ -477,7 +479,9 @@ export function useSvgPanZoom({
   // as a click — swallow it once the gesture moved beyond a tap.
   const onClickCapture = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (panDistanceRef.current <= CLICK_PAN_TOLERANCE) return;
+      // Keyboard activation has no pointer gesture.
+      if (event.detail === 0 || panDistanceRef.current <= CLICK_PAN_TOLERANCE)
+        return;
       event.preventDefault();
       event.stopPropagation();
     },

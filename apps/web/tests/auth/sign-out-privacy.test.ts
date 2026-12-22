@@ -14,6 +14,7 @@ import {
 import { clearCanvasForSignOut } from "@/lib/sign-out";
 
 const sensitiveKeys = [
+  STORAGE_KEYS.LOCAL_DRAFT_ID,
   STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
   STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
   STORAGE_KEYS.LOCAL_STORAGE_FILES,

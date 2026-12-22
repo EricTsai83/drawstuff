@@ -10,6 +10,7 @@ export const STORAGE_KEYS = {
   LOCAL_STORAGE_ELEMENTS: "excalidraw",
   LOCAL_STORAGE_APP_STATE: "excalidraw-state",
   LOCAL_STORAGE_THEME: "theme",
+  LOCAL_DRAFT_ID: "drawstuff-local-draft-id",
   VERSION_DATA_STATE: "version-dataState",
   VERSION_FILES: "version-files",
   LOCAL_STORAGE_FILES: "excalidraw-files",

@@ -1,4 +1,4 @@
-import { setLocalSceneSaveFailed } from "@/data/local-scene-save-status";
+import { setLocalSceneSaveIssue } from "@/data/local-scene-save-status";
 import type {
   AppState,
   BinaryFiles,
@@ -8,6 +8,7 @@ import type {
 import type { OrderedExcalidrawElement } from "@drawstuff/excalidraw-adapter/types";
 import {
   importFromLocalStorage,
+  rememberCanvasVersion,
   loadCurrentSceneIdFromStorage,
   saveCurrentSceneDirtyToStorage,
   saveCurrentSceneIdToStorage,
@@ -25,12 +26,18 @@ import type {
 } from "@drawstuff/excalidraw-adapter/types";
 import { loadScene, openConfirmModal } from "@/lib/initialize-scene";
 import { createJsonBlob, triggerBlobDownload } from "@/lib/download";
-import { parseSharedSceneHash } from "@/lib/shared-scene-link";
+import {
+  parseSharedSceneHash,
+  type ParsedSharedSceneHash,
+} from "@/lib/shared-scene-link";
 import {
   EXCALIDRAW_MIME_TYPES,
   exportCanvasToBlob,
 } from "@drawstuff/excalidraw-adapter/client";
-import { ensureInitialAppState } from "@drawstuff/excalidraw-adapter/codec";
+import {
+  ensureInitialAppState,
+  OFFICIAL_SERVER_APP_STATE_KEYS,
+} from "@drawstuff/excalidraw-adapter/codec";
 import { createLocalExportDocument } from "@drawstuff/excalidraw-adapter/codec";
 import { getBaseUrl } from "@/lib/base-url";
 import { dispatchLocalSceneSaved } from "@/lib/events";
@@ -43,7 +50,9 @@ import { preserveCachedPersonalDraft } from "@/lib/collab/personal-draft";
 import { COLLABORATION_ROOM_PARAM } from "@/lib/collab/room-link";
 
 // excalidraw 初始化的數據要求是 Promise，所以需要這個函數來創建
-export async function createInitialDataPromise(): Promise<ExcalidrawInitialDataState | null> {
+export async function createInitialDataPromise(
+  onSharedSceneLoaded?: (share: ParsedSharedSceneHash) => void,
+): Promise<ExcalidrawInitialDataState | null> {
   try {
     // A room link always reloads from the room's authorized baseline. The
     // personal cache remains untouched.
@@ -54,6 +63,7 @@ export async function createInitialDataPromise(): Promise<ExcalidrawInitialDataS
       pauseLocalScenePersistence("collaboration-canvas");
       return { elements: [], files: {}, appState: { viewModeEnabled: true } };
     }
+    rememberCanvasVersion();
     const localDataState = importFromLocalStorage();
 
     // 先檢查 URL hash 是否包含外部場景連結
@@ -89,6 +99,10 @@ export async function createInitialDataPromise(): Promise<ExcalidrawInitialDataS
         );
 
         if (isLocalScenePersistencePaused()) return null;
+        // Do not detach the old cloud scene or start loading shared files
+        // until the replacement was accepted and successfully decoded.
+        clearCurrentSceneSessionFromStorage();
+        onSharedSceneLoaded?.(jsonBackendMatch);
         // 清除加密資訊，避免資訊殘留在 URL 上
         window.history.replaceState({}, document.title, window.location.origin);
 
@@ -219,18 +233,12 @@ export function saveData(data: {
   files: BinaryFiles;
 }) {
   if (isLocalScenePersistencePaused()) return;
-  const timestamp = Date.now();
-
   try {
-    // 永遠以「非刪除元素」作為依據，過濾未被使用或僅被暫刪元素引用的檔案
-    const cleanedFiles = cleanUnusedFiles(data.elements, data.files);
-
-    // 使用 saveToLocalStorage 函數儲存數據（避免暫刪元素引用的檔案殘留）
-    if (!saveToLocalStorage(data.elements, data.appState, cleanedFiles)) return;
-
-    // 更新版本時間戳：只在場景真的寫入後，其他分頁才會據此重新載入
-    localStorage.setItem(STORAGE_KEYS.VERSION_DATA_STATE, timestamp.toString());
-    localStorage.setItem(STORAGE_KEYS.VERSION_FILES, timestamp.toString());
+    return saveToLocalStorage(
+      data.elements,
+      data.appState,
+      cleanUnusedFiles(data.elements, data.files),
+    );
   } catch (error) {
     console.error("保存數據失敗:", error);
   }
@@ -300,6 +308,22 @@ export function hasCompleteSceneFileHydration(
   return [...referencedFileIds].every((fileId) => Boolean(files[fileId]));
 }
 
+function canvasSettingsChanged(
+  raw: string | null,
+  state: Partial<AppState>,
+): boolean {
+  if (!raw) return false;
+  try {
+    const prior = JSON.parse(raw) as Partial<AppState>;
+    return (
+      prior.name !== state.name ||
+      OFFICIAL_SERVER_APP_STATE_KEYS.some((key) => prior[key] !== state[key])
+    );
+  } catch {
+    return true;
+  }
+}
+
 /** 將 excalidraw 狀態存入 localStorage；回傳是否寫入（暫停或失敗時為 false）。 */
 export function saveToLocalStorage(
   elements: readonly ExcalidrawElement[],
@@ -319,16 +343,39 @@ export function saveToLocalStorage(
       [STORAGE_KEYS.LOCAL_STORAGE_FILES, JSON.stringify(files)],
     ];
     previous = writes.map(([key]) => [key, localStorage.getItem(key)]);
+    // Panning or opening another copy of an empty draft must not take
+    // ownership. Only drawing content and persisted settings advance it.
+    const changed =
+      (previous[0]?.[1] ?? "[]") !== writes[0]?.[1] ||
+      (previous[2]?.[1] ?? "{}") !== writes[2]?.[1] ||
+      canvasSettingsChanged(previous[1]?.[1] ?? null, appState);
+    if (changed) {
+      const stamp = String(
+        Math.max(
+          Date.now(),
+          (Number(localStorage.getItem(STORAGE_KEYS.VERSION_DATA_STATE)) || 0) +
+            1,
+        ),
+      );
+      for (const key of [
+        STORAGE_KEYS.VERSION_DATA_STATE,
+        STORAGE_KEYS.VERSION_FILES,
+      ]) {
+        previous.push([key, localStorage.getItem(key)]);
+        writes.push([key, stamp]);
+      }
+    }
     for (const [key, value] of writes) {
       localStorage.setItem(key, value);
       written += 1;
     }
-    setLocalSceneSaveFailed(false);
+    rememberCanvasVersion();
+    setLocalSceneSaveIssue(null);
     dispatchLocalSceneSaved();
     return true;
   } catch (error) {
     if (previous) restoreStorageKeys(previous.slice(0, written));
-    setLocalSceneSaveFailed(true);
+    setLocalSceneSaveIssue("failed");
     console.error("Failed to save the scene to localStorage:", error);
     return false;
   }

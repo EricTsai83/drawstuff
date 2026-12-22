@@ -1,15 +1,16 @@
 // Per-tab status: only an actual scene write can clear a failed save.
-let failed = false;
+type SaveIssue = "other-tab" | "failed" | null;
+let issue: SaveIssue = null;
 const listeners = new Set<() => void>();
 
-export function setLocalSceneSaveFailed(next: boolean): void {
-  if (failed === next) return;
-  failed = next;
+export function setLocalSceneSaveIssue(next: SaveIssue): void {
+  if (issue === next) return;
+  issue = next;
   for (const listener of listeners) listener();
 }
 
-export const getLocalSceneSaveFailed = () => failed;
-export const getServerLocalSceneSaveFailed = () => false;
+export const getLocalSceneSaveIssue = () => issue;
+export const getServerLocalSceneSaveIssue = (): SaveIssue => null;
 
 export function subscribeLocalSceneSaveStatus(
   listener: () => void,

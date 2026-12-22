@@ -5,6 +5,8 @@ export const en = {
     "Scene loading stopped because the canvas changed. Your edits were kept.",
   "collaboration.saveStillInProgress":
     "A previous save is still in progress. Please try again shortly.",
+  "storage.otherTab":
+    "Another tab updated the local drawing. Local saving is paused in this tab. Download a copy before closing to keep your changes.",
   "storage.localSaveFailed":
     "Local saving failed. Your latest changes may be lost if you reload or close this page. Download a local copy to keep them.",
   "storage.detachedDraft": "Unsaved · not in “{name}”",

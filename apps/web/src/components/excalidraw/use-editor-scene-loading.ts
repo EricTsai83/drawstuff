@@ -22,6 +22,7 @@ import { useSceneRemoteRevisionCheck } from "@/hooks/excalidraw/use-scene-remote
 import type { useCloudUpload } from "@/hooks/use-cloud-upload";
 import type { useSyncTheme } from "@/hooks/use-sync-theme";
 import { LOAD_SCENE_EVENT, type LoadSceneRequestDetail } from "@/lib/events";
+import type { ParsedSharedSceneHash } from "@/lib/shared-scene-link";
 import { createInitialDataPromise } from "@/lib/excalidraw";
 import type { AuthSessionData } from "@/lib/types";
 import { isLocalScenePersistencePaused } from "@/data/local-scene-persistence";
@@ -66,6 +67,9 @@ export function useEditorSceneLoading(options: {
     isSessionReady,
     currentWorkspaceId,
   } = useSceneSession();
+  const [loadedShare, setLoadedShare] = useState<ParsedSharedSceneHash | null>(
+    null,
+  );
   const [initialDataPromise, setInitialDataPromise] =
     useState<Promise<ExcalidrawInitialDataState | null> | null>(null);
   const { applyRemoteScene } = useApplyRemoteScene(excalidrawAPI);
@@ -75,7 +79,7 @@ export function useEditorSceneLoading(options: {
   useEffect(() => {
     // 註冊 handler 後再建立 initialDataPromise，避免 race
     suppressDirtyTracking();
-    const nextInitialDataPromise = createInitialDataPromise();
+    const nextInitialDataPromise = createInitialDataPromise(setLoadedShare);
     setInitialDataPromise(nextInitialDataPromise);
     void nextInitialDataPromise.finally(() => {
       try {
@@ -92,7 +96,7 @@ export function useEditorSceneLoading(options: {
   }, [reloadSceneSession, suppressDirtyTracking, resumeDirtyTracking]);
 
   // 解析分享資訊、取檔並注入 Excalidraw
-  useFetchAndInjectSharedSceneFiles(excalidrawAPI);
+  useFetchAndInjectSharedSceneFiles(excalidrawAPI, loadedShare);
 
   // 建立帶確認的載入動作
   const { loadSceneWithConfirm } = useLoadSceneWithConfirm({

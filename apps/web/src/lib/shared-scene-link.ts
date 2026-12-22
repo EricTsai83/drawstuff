@@ -3,7 +3,7 @@
  * fragment (`#json=<id>,<key>`), so the key never reaches the server.
  */
 const SHARED_SCENE_HASH_RE = /^#json=([a-zA-Z0-9_-]+),([a-zA-Z0-9_-]+)$/;
-type ParsedSharedSceneHash = { id: string; key: string };
+export type ParsedSharedSceneHash = { id: string; key: string };
 
 export function buildSharedSceneUrl(
   origin: string,

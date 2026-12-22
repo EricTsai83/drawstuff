@@ -19,6 +19,7 @@ import {
   pauseLocalScenePersistence,
   resumeLocalScenePersistence,
 } from "@/data/local-scene-persistence";
+import { STORAGE_KEYS } from "@/config/app-constants";
 import { useScenePersistence } from "@/hooks/excalidraw/use-scene-persistence";
 import { SceneSessionProvider } from "@/hooks/scene-session-context";
 import { saveData } from "@/lib/excalidraw";
@@ -92,6 +93,58 @@ describe("local scene persistence under the collaboration lock", () => {
       vi.advanceTimersByTime(400);
     });
     expect(saveDataMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the shared scene again when a queued save actually runs", () => {
+    act(() => {
+      sceneChange();
+      localStorage.setItem(STORAGE_KEYS.CURRENT_SCENE_ID, "other-tab");
+      vi.advanceTimersByTime(400);
+    });
+    expect(saveDataMock).not.toHaveBeenCalled();
+    localStorage.clear();
+  });
+
+  it("flushes only the latest queued change on hide, once across both events", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      act(() => {
+        sceneChange();
+        sceneChange();
+        visibility.mockReturnValue("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(saveDataMock).not.toHaveBeenCalled();
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(saveDataMock).toHaveBeenCalledTimes(1);
+        window.dispatchEvent(new Event("pagehide"));
+        vi.advanceTimersByTime(400);
+      });
+      expect(saveDataMock).toHaveBeenCalledTimes(1);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("flushes pending edits on pagehide even without a visibility event", () => {
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+      expect(saveDataMock).not.toHaveBeenCalled();
+      sceneChange();
+      window.dispatchEvent(new Event("pagehide"));
+      expect(saveDataMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("drops a pending write across a room transition before pagehide", () => {
+    act(() => {
+      sceneChange();
+      pauseLocalScenePersistence("collaboration-canvas");
+      resumeLocalScenePersistence("collaboration-canvas");
+      window.dispatchEvent(new Event("pagehide"));
+      vi.advanceTimersByTime(400);
+    });
+    expect(saveDataMock).not.toHaveBeenCalled();
   });
 
   it("does not cache the canvas while the lock is held", () => {

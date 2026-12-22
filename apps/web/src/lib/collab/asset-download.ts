@@ -14,6 +14,7 @@ import type {
 
 import type { AssetApi } from "@/lib/collab/asset-store";
 import { rateLimitRetryAfterMs } from "@/lib/collab/rate-limit";
+import { withCollaborationRequestDeadline } from "@/lib/collab/request-deadline";
 import {
   createBoundedIdMap,
   readBoundedBody,
@@ -227,13 +228,15 @@ export const createAssetDownloader = (
 
     let bytes: Uint8Array | null;
     try {
-      const response = await fetchImpl(record.url, {
-        signal: context.signal,
-      });
-      if (!response.ok) return { outcome: "retry" };
-      bytes = await readBoundedBody(response, limit);
+      // Keep the deadline active through the body read. Headers alone do
+      // not release the transfer slot shared with uploads.
+      bytes = await withCollaborationRequestDeadline(async (signal) => {
+        const response = await fetchImpl(record.url, { signal });
+        if (!response.ok) throw new Error("Asset download failed");
+        return readBoundedBody(response, limit);
+      }, context.signal);
     } catch {
-      // Abort included: the caller is gone, and the destroyed flag stops the retry.
+      // Timeouts are transient. Room teardown suppresses retries at the caller.
       return { outcome: "retry" };
     }
     // A body that disagrees with its record is not this asset, whichever is
@@ -354,11 +357,16 @@ export const createAssetDownloader = (
         const batch = wanted.slice(offset, offset + MAX_ASSET_LOOKUP_BATCH);
         let lookup: Awaited<ReturnType<AssetApi["resolve"]>>;
         try {
-          lookup = await context.resolve(
-            { roomId: context.roomId, fileIds: batch },
+          lookup = await withCollaborationRequestDeadline(
+            (signal) =>
+              context.resolve(
+                { roomId: context.roomId, fileIds: batch },
+                signal,
+              ),
             context.signal,
           );
         } catch (error) {
+          if (isDestroyed()) return;
           // A refused lookup is transient whatever the reason, so the existing
           // bounded chain already covers it; a rate limit only moves the
           // deadline out to the window the server named.
@@ -375,6 +383,7 @@ export const createAssetDownloader = (
             // Every download waits for a slot in the store-wide budget, so a
             // second overlapping request cannot double the bytes in memory.
             context.transfers.run(async () => {
+              if (isDestroyed()) return;
               available.add(record.excalidrawFileId);
               const result = await openRecord(record);
               if (isDestroyed()) return;

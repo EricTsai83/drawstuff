@@ -180,3 +180,38 @@ it("paints the viewport backdrop through the active theme's filter", async () =>
   await render();
   expect(backdrop()?.style.filter).toBe(ROOT_FILTER);
 });
+
+it("suppresses a pan's click but keeps links usable by keyboard and in selection mode", async () => {
+  const { svg } = await mountLoadedScene();
+  const link = document.createElementNS(SVG_NS, "a");
+  svg.appendChild(link);
+  const point = (type: string, clientX: number) => {
+    act(() => {
+      link.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          clientX,
+        }),
+      );
+    });
+  };
+  const click = (detail: number) =>
+    link.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail }),
+    );
+
+  point("pointerdown", 0);
+  point("pointermove", 20);
+  point("pointerup", 20);
+  expect(click(1)).toBe(false);
+  expect(click(0)).toBe(true);
+
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "v" }));
+  });
+  point("pointerdown", 20);
+  point("pointerup", 20);
+  expect(click(1)).toBe(true);
+});
