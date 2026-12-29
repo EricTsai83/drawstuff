@@ -177,7 +177,14 @@ describe("optimizeArtifactFiles", () => {
     const encode: ArtifactImageEncoder = () => Promise.resolve(webp);
     await renderPublishedArtifacts(
       {
-        elements: [],
+        elements: [
+          {
+            ...element("image"),
+            type: "image",
+            fileId: "p",
+            crop: null,
+          } as ExcalidrawElement,
+        ],
         appState: {},
         files: { p: file("p", "image/png", png) },
       },

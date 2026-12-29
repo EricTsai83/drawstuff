@@ -9,6 +9,7 @@ import type {
   BinaryFiles,
   DataURL,
   ExcalidrawElement,
+  InitializedExcalidrawImageElement,
   NonDeleted,
 } from "@drawstuff/excalidraw-adapter/types";
 
@@ -159,6 +160,80 @@ function isNotDeleted(
   return !element.isDeleted;
 }
 
+// SVG masks hide pixels visually but ship the full source. Materialize the
+// visible rectangle before either theme is rendered. Failure must stop export.
+async function cropImage(
+  file: BinaryFileData,
+  crop: NonNullable<InitializedExcalidrawImageElement["crop"]>,
+): Promise<BinaryFileData> {
+  const image = await withTimeout(
+    loadImage(file.dataURL),
+    IMAGE_ENCODE_TIMEOUT_MS,
+  );
+  const scaleX = image.naturalWidth / crop.naturalWidth;
+  const scaleY = image.naturalHeight / crop.naturalHeight;
+  const width = crop.width * scaleX;
+  const height = crop.height * scaleY;
+  if (!(
+    width > 0 &&
+    width <= image.naturalWidth + 1 &&
+    height > 0 &&
+    height <= image.naturalHeight + 1
+  )) {
+    throw new Error("Invalid published image crop");
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Cannot crop published image");
+  context.drawImage(
+    image,
+    crop.x * scaleX,
+    crop.y * scaleY,
+    width,
+    height,
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+  );
+  const dataURL = canvas.toDataURL("image/png");
+  if (!dataURL.startsWith("data:image/png;base64,")) {
+    throw new Error("Cannot encode published image crop");
+  }
+  return {
+    ...file,
+    id: crypto.randomUUID() as BinaryFileData["id"],
+    dataURL: dataURL as DataURL,
+    mimeType: "image/png",
+  };
+}
+
+async function preparePublishedImages(input: RenderPublishedArtifactsInput) {
+  const elements: NonDeleted<ExcalidrawElement>[] = [];
+  const files: BinaryFiles = {};
+  for (const element of input.elements) {
+    if (!isNotDeleted(element)) continue;
+    if (element.type !== "image") {
+      elements.push(element);
+      continue;
+    }
+    const file = element.fileId && input.files[element.fileId];
+    if (!element.crop) {
+      if (file && element.fileId) files[element.fileId] = file;
+      elements.push(element);
+      continue;
+    }
+    if (!file) throw new Error("Missing published image crop source");
+    // Each placement can have a different crop of the same source file.
+    const cropped = await cropImage(file, element.crop);
+    files[cropped.id] = cropped;
+    elements.push({ ...element, fileId: cropped.id, crop: null });
+  }
+  return { elements, files };
+}
+
 async function renderVariant(
   input: RenderPublishedArtifactsInput,
   elements: readonly NonDeleted<ExcalidrawElement>[],
@@ -196,10 +271,10 @@ export async function renderPublishedArtifacts(
 ): Promise<RenderedPublishedArtifacts> {
   // `exportToSvg` renders exactly the elements it is given; tombstones from
   // the collaboration-aware snapshot must be dropped here.
-  const elements = input.elements.filter(isNotDeleted);
+  const { elements, files: visibleFiles } = await preparePublishedImages(input);
   // Both renders embed the same bytes, so the images are optimised once —
   // and after the merge they are stored once, not twice.
-  const files = await optimizeArtifactFiles(input.files, options.encodeImage);
+  const files = await optimizeArtifactFiles(visibleFiles, options.encodeImage);
   const [light, dark] = await Promise.all([
     renderVariant(input, elements, files, false),
     renderVariant(input, elements, files, true),
