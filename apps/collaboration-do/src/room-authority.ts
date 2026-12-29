@@ -78,6 +78,25 @@ const LINK_RANK: Record<RoomRow["link_role"], number> = {
   editor: 2,
 };
 
+// Even an already-full room needs room to disable its link, revoke every
+// invitation, and close. Only owner-authorized commands can use these slots.
+function managementResultLimit(command: RoomCommand): number {
+  const ordinary = AUTHORITY_LIMITS.managementResults;
+  const revocations = ordinary + AUTHORITY_LIMITS.allowlistEntries + 1;
+  switch (command.action) {
+    case "end-room":
+    case "cancel-initialization":
+      return revocations + 1;
+    case "remove-email":
+      return revocations;
+    case "set-link-role":
+    case "set-invite-link":
+      return command.linkRole === "none" ? revocations : ordinary;
+    default:
+      return ordinary;
+  }
+}
+
 /** Persistent authority primitives. P2 verifies service/proof and registration before invoking these. */
 export class RoomAuthority {
   readonly work: DurableWork;
@@ -572,7 +591,13 @@ export class RoomAuthority {
           projectionPending,
           ...(role ? { role } : {}),
         };
-        this.work.result(command.operationId, request, result, !pending);
+        this.work.result(
+          command.operationId,
+          request,
+          result,
+          !pending,
+          managementResultLimit(command),
+        );
         return result;
       },
       () => this.nextDeadline(),
