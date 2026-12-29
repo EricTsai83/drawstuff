@@ -193,6 +193,7 @@ export function buildPublicViewerContentSecurityPolicy(
     `frame-ancestors 'none'`,
     `form-action 'self'`,
     `script-src ${scriptSrc.join(" ")}`,
+    `script-src-attr 'none'`,
     `style-src 'self' 'unsafe-inline'`,
     // 成品把場景圖片以 data URL 內嵌；沒有 canvas 匯出（blob:）也沒有 Google 頭像
     `img-src 'self' data:`,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parsePublishedSvgArtifact } from "@/lib/svg-artifact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -117,6 +118,39 @@ describe("mergeThemeVariants", () => {
 });
 
 describe("applyArtifactTheme", () => {
+  it("only applies trusted appearance values after parsing a published file", () => {
+    const svg = parsePublishedSvgArtifact(
+      `<svg xmlns="${SVG_NS}"><use href="#image-1" /></svg>`,
+    );
+    const use = required(svg.querySelector("use"), "use");
+    use.setAttribute(
+      THEME_VARIANTS_ATTRIBUTE,
+      JSON.stringify({
+        dark: {
+          onload: "ignored",
+          href: "#other",
+          style: "display:none",
+          filter: IMAGE_FILTER,
+        },
+        light: {
+          href: null,
+          filter: "url(https://example.org/)",
+          fill: ["red"],
+        },
+      }),
+    );
+    applyArtifactTheme(svg, "dark");
+    expect(use.hasAttribute("onload")).toBe(false);
+    expect(use.hasAttribute("style")).toBe(false);
+    expect(use.getAttribute("filter")).toBe(IMAGE_FILTER);
+    applyArtifactTheme(svg, "light");
+    expect(use.getAttribute("href")).toBe("#image-1");
+    expect(use.getAttribute("filter")).toBe(IMAGE_FILTER);
+    expect(use.hasAttribute("fill")).toBe(false);
+    svg.setAttribute(THEME_VARIANTS_ATTRIBUTE, "null");
+    applyArtifactTheme(svg, "light");
+  });
+
   it("round-trips between the two themes", () => {
     const merged = mergeThemeVariants(
       buildVariant("light"),
