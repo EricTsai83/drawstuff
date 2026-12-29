@@ -9,9 +9,10 @@ import {
   DecompressionLimitError,
   decompressData,
 } from "@/lib/encode";
-import { SCENE_DATA_MAX_LENGTH } from "@/lib/schemas/scene";
-
-const MAX_DECOMPRESSED_SCENE_BYTES = SCENE_DATA_MAX_LENGTH * 32;
+import {
+  MAX_DECOMPRESSED_SCENE_BYTES,
+  SCENE_DATA_MAX_LENGTH,
+} from "@/config/app-constants";
 
 export function validateOpaqueV4Write(
   data: Uint8Array,

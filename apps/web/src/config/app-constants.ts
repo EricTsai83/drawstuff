@@ -1,3 +1,5 @@
+export const SCENE_DATA_MAX_LENGTH = 5 * 1024 * 1024;
+export const MAX_DECOMPRESSED_SCENE_BYTES = SCENE_DATA_MAX_LENGTH * 32;
 export const FILE_UPLOAD_MAX_BYTES = 3 * 1024 * 1024; // 3 MiB
 
 /**

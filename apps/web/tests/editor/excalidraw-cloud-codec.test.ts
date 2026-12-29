@@ -9,12 +9,14 @@ import type {
   BinaryFiles,
   ExcalidrawElement,
 } from "@drawstuff/excalidraw-adapter/types";
-import { describe, expect, it } from "vitest";
+import { Inflate } from "pako";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   base64ToArrayBuffer,
   compressData,
   decompressData,
+  DecompressionLimitError,
 } from "@/lib/encode";
 import { serializeSceneData } from "@/lib/export-scene-to-backend";
 
@@ -28,6 +30,40 @@ const contractInput = readFixture<{
 }>("excalidraw-0.18.1/contract-input.json");
 
 describe("Drawstuff cloud codec", () => {
+  it("stops before pako joins the output when the limit is exceeded", async () => {
+    const compressed = await compressData(new Uint8Array(200_000), {});
+    const finalize = vi.spyOn(Inflate.prototype, "onEnd");
+    try {
+      await expect(
+        decompressData(compressed, {
+          decryptionKey: "",
+          maxDecompressedBytes: 70_000,
+        }),
+      ).rejects.toBeInstanceOf(DecompressionLimitError);
+      expect(finalize).not.toHaveBeenCalled();
+    } finally {
+      finalize.mockRestore();
+    }
+  });
+
+  it("counts the framing and metadata exactly across output chunks", async () => {
+    const data = new Uint8Array(100_000);
+    const compressed = await compressData(data, {});
+    // Version, two lengths, and the four bytes of JSON null.
+    const size = data.length + 16;
+    const decoded = await decompressData(compressed, {
+      decryptionKey: "",
+      maxDecompressedBytes: size,
+    });
+    expect(decoded.data?.byteLength).toBe(data.length);
+    await expect(
+      decompressData(compressed, {
+        decryptionKey: "",
+        maxDecompressedBytes: size - 1,
+      }),
+    ).rejects.toBeInstanceOf(DecompressionLimitError);
+  });
+
   it("keeps deleted tombstones through compression", async () => {
     const serialized = serializeDrawstuffDocumentV4(
       createDrawstuffDocumentV4({
