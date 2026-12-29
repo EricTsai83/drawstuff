@@ -251,6 +251,7 @@ describe("buildPublicViewerContentSecurityPolicy (/p/[slug])", () => {
     expect(directive(csp, "script-src")).toBe(
       "script-src 'self' 'unsafe-inline'",
     );
+    expect(directive(csp, "script-src-attr")).toBe("script-src-attr 'none'");
     expect(csp).not.toContain("'wasm-unsafe-eval'");
     expect(directive(csp, "worker-src")).toBe("worker-src 'none'");
     // 只連自家 origin（RSC navigation）與成品所在的 storage host。

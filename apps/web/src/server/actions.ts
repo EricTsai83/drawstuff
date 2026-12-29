@@ -463,14 +463,16 @@ export async function cleanupSceneAssetUploadsAction(raw: unknown) {
       });
 
       if (cleanupPlan.deletableKeys.length > 0) {
-        await tx
+        const removed = await tx
           .delete(fileRecord)
           .where(
             and(
               eq(fileRecord.sceneId, sceneId),
               inArray(fileRecord.utFileKey, cleanupPlan.deletableKeys),
             ),
-          );
+          )
+          .returning({ key: fileRecord.utFileKey });
+        cleanupPlan.deletableKeys = removed.map(({ key }) => key);
       }
 
       return cleanupPlan;
@@ -484,9 +486,8 @@ export async function cleanupSceneAssetUploadsAction(raw: unknown) {
       } as const;
     }
 
-    // Only objects whose record is gone (or never existed) are removed; a
-    // retained record must keep its bytes. One batched request; if it fails,
-    // the outbox drain retries every key (deleting a missing key is a no-op).
+    // Only delete objects returned by the scene-scoped delete. Unrecorded
+    // uploads are handled by the provider callback and orphan reconciliation.
     if (plan.deletableKeys.length > 0) {
       try {
         await new UTApi().deleteFiles(plan.deletableKeys);

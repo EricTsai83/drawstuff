@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportSceneToSvg } from "@drawstuff/excalidraw-adapter/client";
 import type {
   BinaryFiles,
@@ -152,6 +152,74 @@ const themedAttributes = (svg: SVGSVGElement) => ({
   imagesFiltered: [...svg.querySelectorAll("use, image")].map((node) =>
     node.hasAttribute("filter"),
   ),
+});
+
+describe("published image crops", () => {
+  const original = elements.find((item) => item.type === "image")!;
+  const cropped = {
+    ...original,
+    crop: {
+      x: 1,
+      y: 0,
+      width: 1,
+      height: 2,
+      naturalWidth: 2,
+      naturalHeight: 2,
+    },
+  };
+  const input = { elements: [cropped], appState: {}, files };
+  const options = { encodeImage: () => Promise.resolve(null) };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("embeds only the cropped pixels in the exported SVG", async () => {
+    const image = document.createElement("img");
+    Object.defineProperties(image, {
+      naturalWidth: { value: 2 },
+      naturalHeight: { value: 2 },
+      src: {
+        set: () => queueMicrotask(() => image.dispatchEvent(new Event("load"))),
+      },
+    });
+    vi.stubGlobal(
+      "Image",
+      class {
+        constructor() {
+          return image;
+        }
+      },
+    );
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const output = "data:image/png;base64,Y3JvcA==";
+    const secondOutput = "data:image/png;base64,bGVmdA==";
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL")
+      .mockReturnValueOnce(output)
+      .mockReturnValueOnce(secondOutput);
+    const left = { ...cropped, id: "left", crop: { ...cropped.crop, x: 0 } };
+    const { artifact } = await renderPublishedArtifacts(
+      { ...input, elements: [cropped, left] },
+      options,
+    );
+    const svg = await artifact.text();
+    expect(svg).not.toContain(PNG);
+    expect(svg).toContain(output);
+    expect(svg).toContain(secondOutput);
+    expect(drawImage).toHaveBeenCalledWith(image, 1, 0, 1, 2, 0, 0, 1, 2);
+    expect(cropped.crop.x).toBe(1);
+    expect(files["file-1"]?.dataURL).toBe(PNG);
+  });
+
+  it("fails publication when the crop cannot be produced", async () => {
+    await expect(
+      renderPublishedArtifacts({ ...input, files: {} }, options),
+    ).rejects.toThrow();
+  });
 });
 
 describe("published artifact theme drift", () => {

@@ -1,9 +1,9 @@
 import { z } from "zod";
+import { SCENE_DATA_MAX_LENGTH } from "@/config/app-constants";
 import { categoryNameSchema } from "@/lib/schemas/category";
 
 export const SCENE_NAME_MAX_LENGTH = 255;
 export const SCENE_DESCRIPTION_MAX_LENGTH = 500;
-export const SCENE_DATA_MAX_LENGTH = 5 * 1024 * 1024;
 const SCENE_CATEGORY_MAX_COUNT = 50;
 
 const sceneIdSchema = z.uuid();

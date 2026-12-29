@@ -10,8 +10,8 @@
  * *which* attributes are theme-dependent — that is upstream's business and
  * re-implementing it is how the viewer would silently drift from the engine —
  * the merge diffs upstream's own two outputs and records whatever actually
- * differs. A future engine that changes dark mode in some new way is captured
- * automatically.
+ * differs. The viewer only applies known safe differences, even when the
+ * uploaded file was produced by a different client.
  *
  * The recorded overrides travel in one attribute per differing element, so
  * the viewer can switch themes by writing attributes with no network at all.
@@ -109,6 +109,20 @@ export function mergeThemeVariants(
   return light;
 }
 
+// The marker comes from an untrusted upload and is read after SVG sanitization.
+// Accept the engine's theme filters, including older unconverted image filters.
+function isThemeValue(name: string, value: unknown): value is string | null {
+  if (name !== "filter" && name !== "fill") return false;
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  if (name === "fill") return /^#[0-9a-f]{6}$/i.test(value);
+  return (
+    value === "invert(93%) hue-rotate(180deg)" ||
+    value === "invert(100%) hue-rotate(180deg) saturate(1.25)" ||
+    /^url\(#ds-image-filter-\d+\)$/.test(value)
+  );
+}
+
 /**
  * Switches a merged artifact to one theme. Overrides are the only source of
  * theming here, so this is idempotent and an artifact carrying none simply
@@ -126,20 +140,22 @@ export function applyArtifactTheme(
     const raw = element.getAttribute(THEME_VARIANTS_ATTRIBUTE);
     if (!raw) continue;
 
-    let variants: ThemeVariants;
+    let variants: unknown;
     try {
-      variants = JSON.parse(raw) as ThemeVariants;
+      variants = JSON.parse(raw);
     } catch {
       // A malformed artifact must still render, just without theming.
       console.warn("Published artifact: unreadable theme overrides, ignoring.");
       continue;
     }
 
-    const overrides = variants[theme];
-    if (!overrides) continue;
+    if (!variants || typeof variants !== "object") continue;
+    const overrides = (variants as Partial<Record<ArtifactTheme, unknown>>)[
+      theme
+    ];
+    if (!overrides || typeof overrides !== "object") continue;
     for (const [name, value] of Object.entries(overrides)) {
-      // Never let the marker itself be rewritten by its own payload.
-      if (name === THEME_VARIANTS_ATTRIBUTE) continue;
+      if (!isThemeValue(name, value)) continue;
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }

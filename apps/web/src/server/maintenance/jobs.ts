@@ -994,10 +994,11 @@ export function createQueueDrainJob(
             break outer;
           }
           try {
-            // A reconciled orphan is only a guess made at scan time; anything
-            // that started pointing at the key since then wins.
+            // Recheck both orphan guesses and legacy rollback tasks that
+            // accepted client keys without proving ownership.
             if (
-              task.reason === STORAGE_ORPHAN_REASON &&
+              (task.reason === STORAGE_ORPHAN_REASON ||
+                task.reason === "scene-save-aborted") &&
               (
                 await referencedStorageKeys(db, [task.utFileKey], {
                   forQueueTask: task.id,

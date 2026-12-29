@@ -1,4 +1,5 @@
-import { deflate, inflate } from "pako";
+import { deflate, Inflate } from "pako";
+import { MAX_DECOMPRESSED_SCENE_BYTES } from "@/config/app-constants";
 
 import { encryptData, decryptData } from "./encryption";
 
@@ -277,7 +278,7 @@ const _decryptAndDecompress = async (
   decryptionKey: string,
   hasEncryption: boolean,
   isCompressed: boolean,
-  maxDecompressedBytes?: number,
+  maxDecompressedBytes = MAX_DECOMPRESSED_SCENE_BYTES,
 ) => {
   let processedBuffer = inputBuffer;
   if (hasEncryption) {
@@ -287,20 +288,22 @@ const _decryptAndDecompress = async (
   }
 
   if (isCompressed) {
-    const inflated = inflate(processedBuffer);
-    if (
-      maxDecompressedBytes !== undefined &&
-      inflated.byteLength > maxDecompressedBytes
-    ) {
-      throw new DecompressionLimitError();
-    }
-    return inflated;
+    // Stop at the first over-budget chunk, before pako retains it or joins
+    // the output. This also bounds reads that do not specify a smaller limit.
+    const inflater = new Inflate();
+    const collect = inflater.onData.bind(inflater);
+    let remaining = maxDecompressedBytes;
+    inflater.onData = (chunk) => {
+      remaining -= chunk.byteLength;
+      if (remaining < 0) throw new DecompressionLimitError();
+      collect(chunk);
+    };
+    inflater.push(processedBuffer, true);
+    if (inflater.err) throw new Error(inflater.msg);
+    return inflater.result;
   }
 
-  if (
-    maxDecompressedBytes !== undefined &&
-    processedBuffer.byteLength > maxDecompressedBytes
-  ) {
+  if (processedBuffer.byteLength > maxDecompressedBytes) {
     throw new DecompressionLimitError();
   }
   return processedBuffer;

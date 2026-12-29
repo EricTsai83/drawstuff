@@ -62,7 +62,7 @@ export async function readReferencedSceneAssetIds(
 }
 
 export type SceneAssetCleanupPlan = {
-  /** Keys safe to delete: no record points at them, or the scene dropped them. */
+  /** Keys with a record in this scene that the document no longer references. */
   deletableKeys: string[];
   /** Keys kept because the committed document still needs their asset. */
   retainedKeys: string[];
@@ -80,7 +80,7 @@ export type SceneAssetCleanupPlan = {
  *
  * So the committed document decides, not the failing request:
  *
- * - A key with no record is always deletable — nothing can resolve it.
+ * - Ignore keys without a matching record. They may belong to another owner.
  * - A key whose record's file id is still referenced is retained.
  * - When the document cannot be read, every record is retained: keeping an
  *   orphaned object costs storage, deleting a referenced one loses a user's
@@ -99,10 +99,7 @@ export function planSceneAssetCleanup(params: {
 
   for (const key of new Set(params.requestedKeys)) {
     const fileId = fileIdByKey.get(key);
-    if (fileId === undefined) {
-      deletableKeys.push(key);
-      continue;
-    }
+    if (fileId === undefined) continue;
     if (params.referencedFileIds === null) {
       retainedKeys.push(key);
       continue;

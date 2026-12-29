@@ -115,6 +115,54 @@ function memberRow(state: DurableObjectState, subject: string) {
 }
 
 describe("persistent Room authority foundation", () => {
+  it("reserves revocations and room closure when join receipts fill the ledger", async () => {
+    const { roomId, stub } = fixture();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const a = await readyAuthority(state, roomId, "none");
+      await send(a, {
+        action: "allow-email",
+        email: guest.email,
+        role: "viewer",
+      });
+      const joined = await join(a, guest);
+      const fillTo = (limit: number) => {
+        const count = state.storage.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM authority_results")
+          .one().n;
+        if (count >= limit) return;
+        state.storage.sql.exec(
+          `WITH RECURSIVE ids(i) AS (
+             SELECT ? UNION ALL SELECT i+1 FROM ids WHERE i+1 < ?
+           ) INSERT INTO authority_results(id,request,result,terminal_at)
+             SELECT 'seed-' || i, '{}', '{}', ? FROM ids`,
+          count,
+          limit,
+          Date.now(),
+        );
+      };
+      fillTo(AUTHORITY_LIMITS.managementResults);
+      await expect(join(a, guest)).rejects.toThrow("capacity");
+      await send(a, { action: "set-invite-link", linkRole: "none" });
+      const removal = await send(a, {
+        action: "remove-email",
+        email: guest.email,
+      });
+      expect(a.role(guest)).toBeUndefined();
+      expect(a.query(joined.operationId)).toEqual(joined);
+      fillTo(
+        AUTHORITY_LIMITS.managementResults +
+          AUTHORITY_LIMITS.allowlistEntries +
+          1,
+      );
+      await expect(
+        send(a, { action: "remove-email", email: guest.email }),
+      ).rejects.toThrow("capacity");
+      await send(a, { action: "end-room" });
+      expect(a.state()?.state).toBe("ended");
+      expect(a.query(removal.operationId)).toEqual(removal);
+    });
+  });
+
   it.each(["removed", "downgraded"])(
     "keeps a %s email restricted after account deletion until rotation",
     async (restriction) => {

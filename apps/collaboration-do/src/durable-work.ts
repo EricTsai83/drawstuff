@@ -218,6 +218,7 @@ export class DurableWork {
     request: string,
     result: unknown,
     terminal: boolean,
+    limit: number = AUTHORITY_LIMITS.managementResults,
   ): void {
     const existing = this.storage.sql
       .exec<{ request: string }>(
@@ -233,7 +234,7 @@ export class DurableWork {
         .exec<{ count: number }>(
           "SELECT count(*) AS count FROM authority_results",
         )
-        .one().count >= AUTHORITY_LIMITS.managementResults
+        .one().count >= limit
     )
       throw new Error("capacity");
     this.storage.sql.exec(

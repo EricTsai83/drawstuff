@@ -65,7 +65,9 @@ asset records, storage fences and list projections; projections never authorize.
   job. Safety mutations that outrun ordinary projections retain a dirty cursor and rebuild
   projections in bounded batches. The invitation list is capped at 200 entries. Initialization
   allows the 512-asset room limit; individual metadata jobs are capped at 64 KiB. Management/content
-  result stores each cap at 4,096 entries and refuse new work until capacity is available.
+  result stores each accept 4,096 ordinary entries. Management reserves 201 additional entries
+  for removing members and disabling links, plus one exclusively for closing the room or
+  cancelling initialization. Existing receipts remain replayable throughout retention.
 - An ended room whose fence, cleanup and projections are delivered (or abandoned), with no socket
   and no in-flight RPC, calls `deleteAll()` and `deleteAlarm()` (`room.storage_released`). A
   request that leaves no room behind (never created, failed create, stray call after release)
