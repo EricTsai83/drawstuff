@@ -156,16 +156,15 @@ describe("referenced scene assets", () => {
 });
 
 describe("scene asset cleanup plan", () => {
-  it("deletes a key that no record points at", () => {
-    // The refused duplicate upload: the server already removed the object and
-    // no row was created, so nothing can resolve it.
+  it("ignores keys without a record in the owned scene", () => {
+    // An unknown key might belong to another scene.
     expect(
       planSceneAssetCleanup({
         requestedKeys: ["key-orphan"],
         records: [],
         referencedFileIds: new Set([FILE_A]),
       }),
-    ).toEqual({ deletableKeys: ["key-orphan"], retainedKeys: [] });
+    ).toEqual({ deletableKeys: [], retainedKeys: [] });
   });
 
   it("retains the only record of an asset the committed scene still references", () => {
@@ -200,7 +199,7 @@ describe("scene asset cleanup plan", () => {
         records: [{ utFileKey: "key-a", excalidrawFileId: FILE_A }],
         referencedFileIds: null,
       }),
-    ).toEqual({ deletableKeys: ["key-orphan"], retainedKeys: ["key-a"] });
+    ).toEqual({ deletableKeys: [], retainedKeys: ["key-a"] });
   });
 
   it("splits a mixed batch and deduplicates the requested keys", () => {
@@ -214,7 +213,7 @@ describe("scene asset cleanup plan", () => {
         referencedFileIds: new Set([FILE_A]),
       }),
     ).toEqual({
-      deletableKeys: ["key-b", "key-orphan"],
+      deletableKeys: ["key-b"],
       retainedKeys: ["key-a"],
     });
   });
@@ -266,6 +265,27 @@ describe("cleanupSceneAssetUploadsAction", () => {
         .from(schema.fileRecord)
         .where(eq(schema.fileRecord.sceneId, sceneId))
     ).map((row) => row.utFileKey);
+
+  it("never sends keys outside the owned scene to storage or the retry queue", async () => {
+    const sceneId = await sceneWith([]);
+    await testDb.insert(schema.user).values({
+      id: "other",
+      name: "Other",
+      email: "other@example.com",
+    });
+    await testDb.insert(schema.scene).values({
+      name: "other scene",
+      userId: "other",
+      thumbnailFileKey: "other-thumb",
+    });
+    storage.failing = true;
+    await cleanupSceneAssetUploadsAction({
+      sceneId,
+      fileKeys: ["other-thumb", "unknown"],
+    });
+    expect(storage.calls).toBe(0);
+    expect(await testDb.select().from(schema.deferredFileCleanup)).toEqual([]);
+  });
 
   it("keeps the asset a concurrently committed save still references", async () => {
     // Save A uploaded FILE_A and created the only record for it; save B then won
@@ -319,7 +339,7 @@ describe("cleanupSceneAssetUploadsAction", () => {
     ]);
   });
 
-  it("removes a refused duplicate upload that never became a record", async () => {
+  it("leaves duplicate upload cleanup to the provider callback", async () => {
     const sceneId = await sceneWith([imageElement(FILE_A, "el-a")]);
     await record(sceneId, FILE_A, "key-a");
 
@@ -331,7 +351,7 @@ describe("cleanupSceneAssetUploadsAction", () => {
 
     expect(result).toEqual({ success: true, retainedFileKeys: [] });
     expect(await remainingKeys(sceneId)).toEqual(["key-a"]);
-    expect(deletedObjectKeys).toEqual(["key-retry"]);
+    expect(deletedObjectKeys).toEqual([]);
   });
 
   it("keeps every record when the stored document cannot be read", async () => {

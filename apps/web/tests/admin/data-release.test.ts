@@ -248,6 +248,8 @@ describe("storage orphan reconciliation", () => {
         nextAttemptAt: new Date(Date.now() + DAY_MS),
       },
       { utFileKey: "orphan-d", reason: "delete-scene" },
+      // Legacy rollback tasks may contain unverified client-provided keys.
+      { utFileKey: "orphan-b", reason: "scene-save-aborted" },
     ]);
 
     const detail = await createQueueDrainJob().run({
@@ -262,7 +264,7 @@ describe("storage orphan reconciliation", () => {
       "orphan-d",
       "orphan-d",
     ]);
-    expect(detail).toMatchObject({ processed: 3, stillReferenced: 2 });
+    expect(detail).toMatchObject({ processed: 3, stillReferenced: 3 });
     const [audit] = await testDb.select().from(schema.adminAuditEvent);
     expect(audit).toMatchObject({
       action: "enqueue-storage-orphans",
