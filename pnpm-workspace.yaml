@@ -70,20 +70,24 @@ overrides:
   "parse5@8": 8.1.1
   "semver@6": 6.3.2
   "semver@7": 7.8.6
-  "ws@8": 8.23.0
+  "ws@8": 8.23.4
   "body-parser@2": 2.4.0
   "qs@6": 6.16.1
+  # No patched 10.x exists. Remove once typescript-eslint and shadcn (through
+  # ts-morph) both require minimatch >=11.0.25.
+  "minimatch@10": 11.0.25
+  # Remove once @cloudflare/vitest-plugin stops pinning zod 4.4.3.
+  "@cloudflare/vitest-plugin>zod": 4.6.7
+  # Remove once drizzle-kit drops the abandoned @esbuild-kit/esm-loader.
+  "@esbuild-kit/core-utils>esbuild": 0.25.12
+  # Remove once mermaid requires katex >=0.18.2.
+  "mermaid>katex": 0.18.2
 
 auditConfig:
   ignoreGhsas:
-    # Transitive build-time esbuild advisory through drizzle-kit.
-    - GHSA-67mh-4wv8-2f99
     # braces 3.0.4 is not published yet; reached only at build time through
     # @excalidraw/excalidraw > sass > chokidar. Drop once 3.0.4 ships.
     - GHSA-vfj7-8cjw-p6xm
-    # KaTeX fix is 0.18.2, but mermaid (through Excalidraw's mermaid import)
-    # still requires katex ^0.16; requires pre-existing prototype pollution.
-    - GHSA-238p-pmpm-9mq7
     # The four "Next.js-pinned production dependencies" entries that used to sit
     # here were dropped on 2026-08-06: next 16.3.0 ships patched pins, so with
     # this whole list removed only GHSA-67mh-4wv8-2f99 still reports. Keeping
