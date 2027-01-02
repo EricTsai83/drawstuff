@@ -22,6 +22,7 @@
         "vitest.config.ts",
         "vitest.p0.config.ts",
         "tests/p0/worker.ts",
+        "scripts/browser-worker.mjs",
         "tests/support/browser-worker.ts",
         "tests/support/product-worker.ts"
       ],
